@@ -261,9 +261,66 @@ async function confirmMergeSelected() {
     groupActiveIndex.set(ordered[0], 0);
 
     await persistMergeGroups();
-    showAlert(`🔗 ${ordered.length} images merged — "${ordered[0]}" stays visible in the grid.`, 'success');
+    const renamed = await syncMergeFileNames(ordered[0]);
+    showAlert(`🔗 ${ordered.length} images merged — "${ordered[0]}" stays visible in the grid.` + (renamed ? ` ${renamed} file(s) renamed to match.` : ''), 'success');
     cancelMergeMode();
     renderGrid();
+}
+
+/* ----------------------------------------------------------------
+   NOMES NO PC — as imagens de um merge ficam com o mesmo nome-base da principal:
+   principal.png, principal_2.png, principal_3.png ... (o JSON e os voice samples
+   de cada uma acompanham). A principal nunca é renomeada; nada é sobrescrito.
+   ---------------------------------------------------------------- */
+async function _mergeFileExists(name) { try { await currentHandle.getFileHandle(name); return true; } catch (e) { return false; } }
+
+async function renameImageQuiet(oldName, newName) {
+    const oldBase = oldName.substring(0, oldName.lastIndexOf('.')) || oldName;
+    const newBase = newName.substring(0, newName.lastIndexOf('.')) || newName;
+    const oldHandle = await currentHandle.getFileHandle(oldName);
+    const oldFile = await oldHandle.getFile();
+    const newHandle = await currentHandle.getFileHandle(newName, { create: true });
+    const w = await newHandle.createWritable(); await w.write(await oldFile.arrayBuffer()); await w.close();
+    if (typeof gallerySafeMoveSidecar === 'function') { try { await gallerySafeMoveSidecar(currentHandle, oldBase, newBase, newName); } catch (e) { console.warn('Sidecar move failed:', e); } }
+    await currentHandle.removeEntry(oldName);
+
+    const i = currentFiles.findIndex(f => f.name === oldName);
+    if (i !== -1) {
+        if (window.ThumbLoader) window.ThumbLoader.forget(currentFiles[i].url);
+        try { URL.revokeObjectURL(currentFiles[i].url); } catch (e) {}
+        const nf = await newHandle.getFile();
+        currentFiles[i] = { name: newName, url: URL.createObjectURL(nf), file: nf };
+    }
+    if (typeof tagsPerFile !== 'undefined' && tagsPerFile.has(oldName)) { const t = tagsPerFile.get(oldName); tagsPerFile.delete(oldName); tagsPerFile.set(newName, t); }
+    updateMergeGroupFileName(oldName, newName);
+    if (typeof renameViewCountEntry === 'function') renameViewCountEntry(oldName, newName);
+    if (typeof ghVoiceRename === 'function') ghVoiceRename(oldName, newName);
+}
+
+async function syncMergeFileNames(primary) {
+    const members = mergeGroups.get(primary);
+    if (!members || !currentHandle) return 0;
+    const pBase = primary.substring(0, primary.lastIndexOf('.')) || primary;
+    const pat = new RegExp('^' + pBase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '_(\\d+)\\.[^.]+$', 'i');
+    const taken = new Set();                                   // numbers already used by members that are named correctly
+    members.forEach(n => { const m = n.match(pat); if (m) taken.add(parseInt(m[1], 10)); });
+    let next = 2, count = 0;
+    for (const name of [...members]) {
+        if (name === primary || pat.test(name)) continue;
+        const ext = (name.match(/\.[^.]+$/) || [''])[0];
+        let target;
+        for (;;) {
+            while (taken.has(next)) next++;
+            target = `${pBase}_${next}${ext}`;
+            const jsonClash = await _mergeFileExists(`${pBase}_${next}.json`) && await _mergeFileExists((name.substring(0, name.lastIndexOf('.')) || name) + '.json');
+            if (!(await _mergeFileExists(target)) && !jsonClash) break;
+            taken.add(next);
+        }
+        taken.add(next);
+        try { await renameImageQuiet(name, target); count++; }
+        catch (e) { console.error('Merge rename failed for', name, e); }
+    }
+    return count;
 }
 
 /* ----------------------------------------------------------------
@@ -536,4 +593,16 @@ function renderMergeVersionStrip(fileName) {
         strip.appendChild(t);
     });
     strip.classList.add('active');
+}
+
+/* Pastas abertas com merges antigos (feitos antes do renomeio automático): ajusta os nomes de todos os grupos. Chamado pelo
+   gallery_core.js depois que tags, grupos, contagens e voice samples da pasta já foram carregados (e antes do auto-rename). */
+async function syncAllMergeFileNames() {
+    if (!currentHandle || mergeGroups.size === 0) return 0;
+    let total = 0;
+    for (const primary of [...mergeGroups.keys()]) {
+        try { total += await syncMergeFileNames(primary); } catch (e) { console.warn('Merge name sync failed for', primary, e); }
+    }
+    if (total && typeof showAlert === 'function') showAlert(`🔗 ${total} merged image(s) renamed to match their group's main image.`, 'success');
+    return total;
 }

@@ -597,6 +597,7 @@ async function loadGallery(dirHandle) {
     if (typeof loadMergeGroupsIndex === 'function') await loadMergeGroupsIndex(currentHandle);
     if (typeof loadViewCountsIndex === 'function') await loadViewCountsIndex(currentHandle);
     if (typeof loadVoiceIndex === 'function') await loadVoiceIndex(currentHandle);
+    if (typeof syncAllMergeFileNames === 'function') await syncAllMergeFileNames();   // old merges get the shared names too
     if (typeof autoRenameNewFiles === 'function') await autoRenameNewFiles(currentHandle);
     if (typeof updateViewCountButtonsVisibility === 'function') updateViewCountButtonsVisibility();
     renderGrid(); backToGrid();
@@ -635,6 +636,7 @@ window.loadSubDir1 = async function() {
     if (typeof loadMergeGroupsIndex === 'function') await loadMergeGroupsIndex(currentHandle);
     if (typeof loadViewCountsIndex === 'function') await loadViewCountsIndex(currentHandle);
     if (typeof loadVoiceIndex === 'function') await loadVoiceIndex(currentHandle);
+    if (typeof syncAllMergeFileNames === 'function') await syncAllMergeFileNames();   // old merges get the shared names too
     if (typeof autoRenameNewFiles === 'function') await autoRenameNewFiles(currentHandle);
     if (typeof updateViewCountButtonsVisibility === 'function') updateViewCountButtonsVisibility();
     renderGrid(); backToGrid();
@@ -677,6 +679,7 @@ window.loadSubDir2 = async function() {
     if (typeof loadMergeGroupsIndex === 'function') await loadMergeGroupsIndex(currentHandle);
     if (typeof loadViewCountsIndex === 'function') await loadViewCountsIndex(currentHandle);
     if (typeof loadVoiceIndex === 'function') await loadVoiceIndex(currentHandle);
+    if (typeof syncAllMergeFileNames === 'function') await syncAllMergeFileNames();   // old merges get the shared names too
     if (typeof autoRenameNewFiles === 'function') await autoRenameNewFiles(currentHandle);
     if (typeof updateViewCountButtonsVisibility === 'function') updateViewCountButtonsVisibility();
     renderGrid(); backToGrid();
