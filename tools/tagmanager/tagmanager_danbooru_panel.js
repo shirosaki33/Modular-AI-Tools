@@ -496,7 +496,7 @@
         overlay.innerHTML = `
             <div class="tool-modal" onclick="event.stopPropagation()">
                 <h3 style="display:flex; justify-content:space-between; align-items:center;">
-                    <span>🏷️ Tag Interrogator</span>
+                    <span id="dbpTitleText">🏷️ Tag Interrogator</span>
                     <button onclick="window.closeModal('modal-danbooru')" style="background:transparent; border:none; color:#ff4444; font-size:20px; cursor:pointer; font-weight:bold; line-height:1; padding:0;">&times;</button>
                 </h3>
 
@@ -612,6 +612,14 @@
             </div>
         `;
         document.body.appendChild(overlay);
+        // Offline tag count: only on hover over the title (data comes from tools/shared/booru_status.js, localhost only).
+        const ttl = overlay.querySelector('#dbpTitleText');
+        if (ttl) ttl.addEventListener('mouseenter', () => {
+            const bs = window.BooruStatus;
+            if (bs && bs.refreshCounts) bs.refreshCounts();
+            const t = ['danbooru', 'e621'].map(id => { const c = bs && bs.countsText && bs.countsText(id); return c ? (id === 'danbooru' ? 'Danbooru' : 'e621') + '\n' + c : ''; }).filter(Boolean).join('\n\n');
+            ttl.title = t || 'Offline tag count is only available when running through the local server.';
+        });
 
         document.getElementById('dbpSearchBtn').onclick = () => dbpPerformSearch();
         document.getElementById('dbpInput').addEventListener('keypress', (e) => {

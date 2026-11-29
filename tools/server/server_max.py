@@ -525,6 +525,55 @@ def presence_state():
                 'worker': (_worker_state if (AUTOFILL.get('proc') is not None and AUTOFILL['proc'].poll() is None) else 'idle'), 'mtimes': mt}
 
 
+# --- how many tags are available offline (shown by tools/shared/booru_status.js). Counted in the TEXT of the two cache files (no JSON load,
+# no big memory use), in a background thread, again only when a file changed and at most every 20 s.
+COUNT_FILES = {'danbooru': 'danbooru_cache.json', 'e621': 'e621_cache.json'}
+_RE_POSTS = re.compile(rb'"count":\s*[1-9]\d*')
+_RE_ALIAS = re.compile(rb'"aliasTo":\s*"')
+_counts = {'sig': None, 'data': None, 'busy': False, 'last': 0.0}
+_counts_lock = threading.Lock()
+
+
+def _counts_job(sig):
+    try:
+        data = {}
+        for site, name in COUNT_FILES.items():
+            path = os.path.join(LOCAL_DIR, name)
+            if os.path.isfile(path):
+                with open(path, 'rb') as f:
+                    raw = f.read()
+                data[site] = {'tags': sum(1 for _ in _RE_POSTS.finditer(raw)), 'aliases': sum(1 for _ in _RE_ALIAS.finditer(raw))}
+                del raw
+            else:
+                data[site] = {'tags': 0, 'aliases': 0}
+        data['ts'] = int(time.time() * 1000)
+        with _counts_lock:
+            _counts['sig'], _counts['data'] = sig, data
+    except Exception as e:
+        log('WARN', 'Could not count the saved tags: {}'.format(e))
+    finally:
+        with _counts_lock:
+            _counts['busy'] = False
+            _counts['last'] = time.time()
+
+
+def booru_counts():
+    sig = []
+    for name in COUNT_FILES.values():
+        try:
+            st = os.stat(os.path.join(LOCAL_DIR, name))
+            sig.append((st.st_mtime_ns, st.st_size))
+        except OSError:
+            sig.append(None)
+    sig = tuple(sig)
+    with _counts_lock:
+        if _counts['sig'] != sig and not _counts['busy'] and time.time() - _counts['last'] >= 20:
+            _counts['busy'] = True
+            threading.Thread(target=_counts_job, args=(sig,), name='counts', daemon=True).start()
+        data = _counts['data']
+    return dict(data or {}, loading=data is None)
+
+
 def dir_size(path):
     total = 0
     for base, _dirs, files in os.walk(path):
@@ -676,6 +725,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return self._reply(200, json.dumps(names).encode('utf-8'))
         if route == '/api/booru_presence':
             return self._reply(200, json.dumps(presence_state()).encode('utf-8'))
+        if route == '/api/booru_counts':
+            return self._reply(200, json.dumps(booru_counts()).encode('utf-8'))
         if route == '/api/server_config':
             body = {'config': CONFIG, 'tools_installed': tools_installed(), 'defaults': {k: v for k, v in DEFAULT_CONFIG.items() if k not in _NOT_EDITABLE}}
             return self._reply(200, json.dumps(body, ensure_ascii=False).encode('utf-8'))

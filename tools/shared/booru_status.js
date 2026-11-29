@@ -71,6 +71,7 @@
             .booru-status-dot.is-offline { background: #ff4d4d; box-shadow: 0 0 6px rgba(255,77,77,.65); }
             .booru-status-dot.is-checking { animation: booru-status-pulse 1s ease-in-out infinite; }
             .booru-status-name { opacity: .85; }
+            .booru-status-count { opacity: .55; font-size: 9px; }
             @keyframes booru-status-pulse { 0%,100% { opacity: .35; } 50% { opacity: 1; } }
         `;
         document.head.appendChild(st);
@@ -78,6 +79,39 @@
 
     function fmtTime(ts) {
         return ts ? new Date(ts).toLocaleTimeString('en-US') : '-';
+    }
+
+    /* OFFLINE TAG COUNT (localhost only): how many tags are saved in the local database, from the server (/api/booru_counts).
+       Shown in the tooltip of each dot; with data-booru-counts="show" on the mount element also as a small number after the name.
+       BooruStatus.countsText(id) -> text for a tooltip; event 'booru-counts' when the numbers arrive or change. */
+    const isLocalHost = () => ['localhost', '127.0.0.1', '[::1]', '::1'].includes(window.location.hostname);
+    let counts = null, countsBusy = false, countsTimer = null;
+    const fmtN = n => Number(n || 0).toLocaleString('en-US');
+    const fmtK = n => n >= 1e6 ? (n / 1e6).toFixed(2).replace(/\.?0+$/, '') + 'M' : n >= 1000 ? (n / 1000).toFixed(1).replace(/\.0$/, '') + 'k' : String(n);
+    function countsText(id) {
+        const c = counts && counts[id];
+        return c ? `Available offline: ${fmtN(c.tags)} tags (with at least 1 post)\nSaved aliases: ${fmtN(c.aliases)}` : '';
+    }
+    async function loadCounts() {
+        if (!isLocalHost() || countsBusy || document.hidden) return;
+        countsBusy = true;
+        try {
+            const r = await realFetch('/api/booru_counts', { cache: 'no-store' });
+            if (r.ok) {
+                const j = await r.json();
+                if (j && !j.loading) {
+                    counts = j;
+                    paint();
+                    try { window.dispatchEvent(new CustomEvent('booru-counts', { detail: counts })); } catch (e) {}
+                } else setTimeout(loadCounts, 3000);       // the server is counting for the first time
+            }
+        } catch (e) { /* no server: nothing to show */ }
+        finally { countsBusy = false; }
+    }
+    function startCounts() {
+        if (countsTimer || !isLocalHost()) return;
+        countsTimer = setInterval(loadCounts, 60000);
+        loadCounts();
     }
 
     function tooltip(id) {
@@ -88,6 +122,8 @@
             if (s.reason) t += `\n${s.reason}`;
             t += `\nLast check: ${fmtTime(s.checkedAt)}`;
         }
+        const c = countsText(id);
+        if (c) t += `\n${c}`;
         return t + '\nClick to check this site again';
     }
 
@@ -98,6 +134,7 @@
                 const dot = m.dots[id];
                 dot.className = 'booru-status-dot is-' + status[id].state;
                 m.items[id].title = tooltip(id);
+                if (m.counts[id]) m.counts[id].textContent = counts && counts[id] ? fmtK(counts[id].tags) : '';
                 m.items[id].style.display = enabled[id] ? '' : 'none';
             });
             m.el.style.display = Object.keys(SITES).some(id => enabled[id]) ? '' : 'none';
@@ -176,7 +213,8 @@
         if (opts && opts.interval) interval = Math.max(15000, opts.interval);
         const wrap = document.createElement('span');
         wrap.className = 'booru-status';
-        const m = { el: wrap, dots: {}, items: {} };
+        const m = { el: wrap, dots: {}, items: {}, counts: {} };
+        const showCounts = el.dataset.booruCounts === 'show';
         Object.keys(SITES).forEach(id => {
             const item = document.createElement('span');
             item.className = 'booru-status-item';
@@ -195,6 +233,12 @@
                 check(id);
             });
             item.appendChild(dot); item.appendChild(name);
+            if (showCounts) {
+                const cnt = document.createElement('span');
+                cnt.className = 'booru-status-count';
+                item.appendChild(cnt);
+                m.counts[id] = cnt;
+            }
             wrap.appendChild(item);
             m.dots[id] = dot; m.items[id] = item;
         });
@@ -203,12 +247,13 @@
         paint();
         schedule();
         checkAll();
+        startCounts();
     }
 
     function autoMount() {
         document.querySelectorAll('[data-booru-status]').forEach(el => mount(el));
         // status check at startup even when no dots are shown
-        if (!started) { started = true; schedule(); checkAll(); }
+        if (!started) { started = true; schedule(); checkAll(); startCounts(); }
     }
     let started = false;
 
@@ -264,6 +309,9 @@
         canRequest,
         ensure,
         get: id => (status[id] ? { ...status[id] } : null),
+        counts: () => (counts ? JSON.parse(JSON.stringify(counts)) : null),
+        countsText,
+        refreshCounts: loadCounts,
         all: () => JSON.parse(JSON.stringify(status))
     };
 
