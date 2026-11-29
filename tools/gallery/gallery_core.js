@@ -1077,9 +1077,12 @@ async function openDetailView(url, fileName) {
     // ======================================
 
     const strip = document.getElementById('thumbnail-strip');
-    if (strip.children.length === 0 || strip.children.length !== currentFiles.length) {
+    // Merge groups: the bottom preview shows only the main image of each group (the other versions are reached from the strip over the image).
+    const stripCount = (typeof getMergeFilteredFiles === 'function') ? getMergeFilteredFiles(currentFiles).length : currentFiles.length;
+    const stripActiveName = (typeof memberToPrimary !== 'undefined' && memberToPrimary.get(fileName)) || fileName;   // a non-main version highlights its group's thumbnail
+    if (strip.children.length === 0 || strip.children.length !== stripCount) {
         strip.innerHTML = '';
-        let arrThumb = [...currentFiles];
+        let arrThumb = (typeof getMergeFilteredFiles === 'function') ? getMergeFilteredFiles(currentFiles) : [...currentFiles];
         if (sortMode === 1) arrThumb.sort((a,b) => a.name.localeCompare(b.name));
         else if (sortMode === 2) arrThumb.sort((a,b) => b.name.localeCompare(a.name));
         
@@ -1094,13 +1097,14 @@ async function openDetailView(url, fileName) {
             img.decoding = 'async';
             img.className = 'thumb';
             if (window.ThumbLoader) window.ThumbLoader.attach(img, fileItem.url, { root: strip, index: stripPos++ }); else img.src = fileItem.url;
-            if (fileItem.url === url) img.classList.add('active'); 
+            img.dataset.name = fileItem.name;
+            if (fileItem.name === stripActiveName) img.classList.add('active');
             img.onclick = () => openDetailView(fileItem.url, fileItem.name); 
             strip.appendChild(img);
         });
     } else {
         Array.from(strip.children).forEach(img => {
-            if ((img.dataset.full || img.src) === url) {
+            if (img.dataset.name === stripActiveName) {
                 img.classList.add('active');
                 img.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
             } else {
