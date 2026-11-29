@@ -1293,6 +1293,44 @@ def wait_restart_key(seconds=10):
     return False
 
 
+def answer_batch_prompt():
+    """Ctrl+C also reaches cmd.exe, which then asks "Terminate batch job (Y/N)?" as soon as this process exits, and the .bat
+    never gets to restart the server. Types "N" + Enter into the console input so that question answers itself
+    (N works in English and in Portuguese). Only used right before exiting with RESTART_CODE."""
+    if os.name != 'nt':
+        return
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class KEY_EVENT_RECORD(ctypes.Structure):
+            _fields_ = [('bKeyDown', wintypes.BOOL), ('wRepeatCount', wintypes.WORD), ('wVirtualKeyCode', wintypes.WORD),
+                        ('wVirtualScanCode', wintypes.WORD), ('uChar', wintypes.WCHAR), ('dwControlKeyState', wintypes.DWORD)]
+
+        class _EVENT(ctypes.Union):
+            _fields_ = [('KeyEvent', KEY_EVENT_RECORD)]
+
+        class INPUT_RECORD(ctypes.Structure):
+            _fields_ = [('EventType', wintypes.WORD), ('Event', _EVENT)]
+
+        k32 = ctypes.windll.kernel32
+        k32.GetStdHandle.restype = wintypes.HANDLE
+        h = k32.GetStdHandle(-10)                      # STD_INPUT_HANDLE
+        recs = []
+        for ch, vk, sc in (('n', 0x4E, 0x31), ('\r', 0x0D, 0x1C)):
+            for down in (1, 0):
+                r = INPUT_RECORD()
+                r.EventType = 1                        # KEY_EVENT
+                r.Event.KeyEvent = KEY_EVENT_RECORD(down, 1, vk, sc, ch, 0)
+                recs.append(r)
+        arr = (INPUT_RECORD * len(recs))(*recs)
+        written = wintypes.DWORD(0)
+        k32.WriteConsoleInputW(h, arr, len(recs), ctypes.byref(written))
+        time.sleep(0.05)
+    except Exception:
+        pass
+
+
 def ask(prompt):
     try:
         return input(prompt).strip().lower()
@@ -1484,4 +1522,5 @@ except KeyboardInterrupt:
     log('INFO', 'Server stopped.')
     if wait_restart_key():
         log('INFO', 'Restarting...')
+        answer_batch_prompt()
         sys.exit(RESTART_CODE)
