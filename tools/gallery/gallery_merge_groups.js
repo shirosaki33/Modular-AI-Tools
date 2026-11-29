@@ -272,6 +272,34 @@ async function confirmMergeSelected() {
    principal.png, principal_2.png, principal_3.png ... (o JSON e os voice samples
    de cada uma acompanham). A principal nunca é renomeada; nada é sobrescrito.
    ---------------------------------------------------------------- */
+/* Nome mostrado na interface: o arquivo no PC passa a se chamar principal_2, principal_3...; a interface continua mostrando
+   o nome que o usuário tinha dado (guardado como "display_name" no JSON da imagem). */
+let displayNames = new Map();   // nome do arquivo -> nome (sem extensão) mostrado na interface
+function ghDisplayBase(fileName) {
+    return displayNames.get(fileName) || (fileName.substring(0, fileName.lastIndexOf('.')) || fileName);
+}
+function ghDisplayNameStored(fileName) { return displayNames.get(fileName); }   // usado pelo Save JSON
+
+async function _readDisplayName(dirHandle, fileName) {
+    try {
+        const base = fileName.substring(0, fileName.lastIndexOf('.')) || fileName;
+        const jf = await (await dirHandle.getFileHandle(base + '.json')).getFile();
+        const d = JSON.parse(await jf.text()).display_name;
+        return (typeof d === 'string' && d.trim()) ? d : null;
+    } catch (e) { return null; }
+}
+
+async function _writeDisplayName(fileName, display) {
+    const jn = (fileName.substring(0, fileName.lastIndexOf('.')) || fileName) + '.json';
+    let data = { file_name: fileName };
+    try { data = JSON.parse(await (await (await currentHandle.getFileHandle(jn)).getFile()).text()); }
+    catch (e) { if (await _mergeFileExists(jn)) return; }          // JSON existe mas é inválido: não mexe
+    data.display_name = display;
+    const fh = await currentHandle.getFileHandle(jn, { create: true });
+    const w = await fh.createWritable(); await w.write(JSON.stringify(data, null, 2)); await w.close();
+    if (typeof currentJsonFiles !== 'undefined') currentJsonFiles.add(jn);
+}
+
 async function _mergeFileExists(name) { try { await currentHandle.getFileHandle(name); return true; } catch (e) { return false; } }
 
 async function renameImageQuiet(oldName, newName) {
@@ -317,7 +345,13 @@ async function syncMergeFileNames(primary) {
             taken.add(next);
         }
         taken.add(next);
-        try { await renameImageQuiet(name, target); count++; }
+        const disp = ghDisplayBase(name);                      // o que a interface já mostra para esta imagem
+        try {
+            await renameImageQuiet(name, target);
+            displayNames.delete(name); displayNames.set(target, disp);
+            try { await _writeDisplayName(target, disp); } catch (e) { console.warn('Could not save display name:', e); }
+            count++;
+        }
         catch (e) { console.error('Merge rename failed for', name, e); }
     }
     return count;
@@ -356,7 +390,7 @@ function renderMergeGroupsList() {
         row.style.cssText = 'display:flex; justify-content:space-between; align-items:center; gap:6px; background:#111; border:1px solid #262626; border-radius:6px; padding:6px 8px;';
 
         const label = document.createElement('span');
-        const nameOnly = primary.substring(0, primary.lastIndexOf('.')) || primary;
+        const nameOnly = ghDisplayBase(primary);
         label.textContent = `🔗 ${nameOnly} (+${members.length - 1})`;
         label.title = members.join(', ');
         label.style.cssText = 'overflow:hidden; text-overflow:ellipsis; white-space:nowrap; flex:1; font-size:11px; color:#ccc;';
@@ -499,7 +533,7 @@ function paintMergeGroupUI(primaryName, img, badge, label) {
     if (typeof ghRefreshVoiceCard === 'function' && img.closest) ghRefreshVoiceCard(img.closest('.grid-item-wrapper'));   // 🔊 follows the version being shown
 
     if (label) {
-        const nameOnly = activeName.substring(0, activeName.lastIndexOf('.')) || activeName;
+        const nameOnly = (typeof ghDisplayBase === 'function') ? ghDisplayBase(activeName) : (activeName.substring(0, activeName.lastIndexOf('.')) || activeName);
         label.textContent = nameOnly;
         label.title = nameOnly;
     }
@@ -598,7 +632,11 @@ function renderMergeVersionStrip(fileName) {
 /* Pastas abertas com merges antigos (feitos antes do renomeio automático): ajusta os nomes de todos os grupos. Chamado pelo
    gallery_core.js depois que tags, grupos, contagens e voice samples da pasta já foram carregados (e antes do auto-rename). */
 async function syncAllMergeFileNames() {
+    displayNames = new Map();
     if (!currentHandle || mergeGroups.size === 0) return 0;
+    for (const members of mergeGroups.values()) {
+        for (const n of members) { const d = await _readDisplayName(currentHandle, n); if (d) displayNames.set(n, d); }
+    }
     let total = 0;
     for (const primary of [...mergeGroups.keys()]) {
         try { total += await syncMergeFileNames(primary); } catch (e) { console.warn('Merge name sync failed for', primary, e); }

@@ -179,7 +179,8 @@ async function saveSidecarFile() {
         checkpoint: document.getElementById('val-ckpt').value,
         loras:      formattedLoras,
         size:       document.getElementById('val-size').value,
-        voice_labels: (typeof ghVoiceLabelsFor === 'function') ? ghVoiceLabelsFor(fname) : undefined   // voice sample titles / subtitles (omitted when empty)
+        voice_labels: (typeof ghVoiceLabelsFor === 'function') ? ghVoiceLabelsFor(fname) : undefined,   // voice sample titles / subtitles (omitted when empty)
+        display_name: (typeof ghDisplayNameStored === 'function') ? ghDisplayNameStored(fname) : undefined   // name shown in the interface for merged images (the file on disk is renamed)
     };
     
     try {
@@ -755,7 +756,7 @@ function ghBuildCard(fileItem, idx) {
         
         const label = document.createElement('div');
         label.className = 'grid-item-label';
-		const nameOnly = fileItem.name.substring(0, fileItem.name.lastIndexOf('.')) || fileItem.name;
+		const nameOnly = (typeof ghDisplayBase === 'function') ? ghDisplayBase(fileItem.name) : (fileItem.name.substring(0, fileItem.name.lastIndexOf('.')) || fileItem.name);
         label.textContent = nameOnly; 
         label.title = nameOnly;
 		

@@ -344,7 +344,9 @@ function filterGallery() {
     wrappers.forEach(wrap => {
         const img   = wrap.querySelector('.grid-item');
         const fname = (img.dataset.filename || '').toLowerCase();
-        wrap.style.display = (term === '' || fname.includes(term)) ? 'flex' : 'none';
+        const lab = wrap.querySelector('.grid-item-label');
+        const shown = lab ? lab.textContent.toLowerCase() : '';          // the name shown in the card (merged images keep their original name)
+        wrap.style.display = (term === '' || fname.includes(term) || shown.includes(term)) ? 'flex' : 'none';
     });
 }
 
