@@ -407,8 +407,34 @@ window.applyFilters = function() {
 
 window.updateSelectionActions = function() {
     const bar = document.getElementById('master-selection-actions');
-    if(bar) bar.style.display = masterSelectedTags.size > 0 ? 'flex' : 'none';
+    const nSel = masterSelectedTags.size, gSel = masterSelectedGhostTags.size;
+    if(bar) bar.style.display = (nSel > 0 || gSel > 0) ? 'flex' : 'none';
+    // Ghost selection: Accept / Reject buttons; normal-tag buttons hide when only ghosts are selected
+    const acc = document.getElementById('btn-master-accept-sel-ghosts');
+    const rej = document.getElementById('btn-master-reject-sel-ghosts');
+    if (acc) acc.style.display = gSel > 0 ? 'block' : 'none';
+    if (rej) rej.style.display = gSel > 0 ? 'block' : 'none';
+    if (bar) bar.querySelectorAll('.btn-add-all, .btn-replace, .btn-remove, .btn-nl-edit').forEach(b => {
+        b.style.display = (nSel === 0 && gSel > 0) ? 'none' : '';
+    });
 }
+
+window.acceptSelectedGhostsGlobal = function() {
+    const tags = Array.from(masterSelectedGhostTags);
+    if (!tags.length) return;
+    masterSelectedGhostTags.clear();
+    tags.forEach(t => window.acceptGhostTagGlobal(t));
+    if (typeof window.updateSelectionActions === 'function') window.updateSelectionActions();
+};
+
+window.rejectSelectedGhostsGlobal = function() {
+    const tags = Array.from(masterSelectedGhostTags);
+    if (!tags.length) return;
+    masterSelectedGhostTags.clear();
+    tags.forEach(t => window.rejectGhostTagGlobal(t));
+    if (typeof window.applyFilters === 'function') window.applyFilters();
+    if (typeof window.updateSelectionActions === 'function') window.updateSelectionActions();
+};
 
 window.removeSelectedMasterTags = function() {
     if(masterSelectedTags.size === 0) return;

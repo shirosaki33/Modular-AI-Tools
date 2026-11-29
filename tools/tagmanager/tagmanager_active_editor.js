@@ -499,17 +499,25 @@ window.updateActiveSuggestVisibility = function() {
 };
 
 window.acceptGhostTagActive = function(tag) {
+    // Only the selected images that actually have this ghost pending receive the tag
+    const affected = [];
     selectedIndices.forEach(idx => {
         const img = imageFiles[idx];
-        if (img.pendingAdd && img.pendingAdd.includes(tag)) {
+        if (img && img.pendingAdd && img.pendingAdd.includes(tag)) {
             img.pendingAdd = img.pendingAdd.filter(t => t !== tag);
             if (typeof pendingTagsStore !== 'undefined') {
                 if (img.pendingAdd.length > 0) pendingTagsStore[img.baseName] = img.pendingAdd;
                 else delete pendingTagsStore[img.baseName];
             }
+            affected.push(img);
         }
     });
-    if(typeof window.addTagToSelected === 'function') window.addTagToSelected(tag, document.getElementById('active-add-pos') ? document.getElementById('active-add-pos').value : 'bottom');
+    if (affected.length > 0) {
+        const pos = document.getElementById('active-add-pos') ? document.getElementById('active-add-pos').value : 'bottom';
+        window.TM.tags.add(affected, tag, pos);
+        if (typeof window.markDirty === 'function') window.markDirty(affected);
+        _aeRefreshAfterTagChange();
+    }
     if (typeof window.savePendingTagsStore === 'function') {
         const handle = window.currentImagesHandle || window.rootHandle;
         window.savePendingTagsStore(handle);
