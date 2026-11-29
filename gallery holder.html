@@ -357,6 +357,29 @@
         }
         .merge-version-thumb:hover, .merge-version-thumb.active { opacity: 1; border-color: #b890ff; }
 
+
+        /* === VOICE SAMPLES === */
+        .voice-card-actions {
+            position: absolute; left: 8px; bottom: 34px; z-index: 9;
+            display: flex; gap: 5px; align-items: center;
+        }
+        #grid-view.hide-filenames .voice-card-actions { bottom: 8px; }
+        .voice-card-btn {
+            background: rgba(0,0,0,0.78); border: 1px solid #555; color: #ddd;
+            font-size: 11px; font-weight: bold; padding: 3px 8px; border-radius: 12px;
+            cursor: pointer; display: inline-flex; align-items: center; gap: 3px; white-space: nowrap;
+        }
+        .voice-card-btn:hover { background: #00aa66; border-color: #00cc88; color: #000; }
+        .voice-card-btn.playing { background: #00aa66; border-color: #00cc88; color: #000; }
+        .voice-card-btn.vc-hover { display: none; }
+        .grid-item-wrapper:hover .voice-card-btn.vc-hover { display: inline-flex; }
+        .voice-row { background: #111; border: 1px solid #222; border-radius: 6px; padding: 6px 8px; margin-bottom: 6px; }
+        .voice-row-top { display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-bottom: 4px; }
+        .voice-row-name { font-size: 11px; color: #aaa; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+        .voice-row-del { background: none; border: none; color: #555; cursor: pointer; font-size: 11px; padding: 2px 5px; border-radius: 4px; flex-shrink: 0; }
+        .voice-row-del:hover { background: #4a1118; color: #ffb6c0; }
+        .voice-row audio { width: 100%; height: 32px; display: block; }
+
         .settings-dropdown {
             display: none; position: absolute; top: 55px; right: 20px; background: #111827; border: 1px solid #263b5a; border-radius: 8px;
             padding: 14px; z-index: 1000; box-shadow: 0 6px 18px rgba(0,0,0,0.6); min-width: 220px; flex-direction: column; gap: 10px;
@@ -596,6 +619,17 @@
             </div>
         </div>
 
+        <div class="promptBlock" id="voice-block" data-block-id="voice">
+             <div class="promptTitle"><span>🎙️ Voice Samples <span id="voice-count" style="color:#666; font-weight:normal;"></span></span>
+                <div class="promptTitle-actions">
+                    <button class="copy-btn" onclick="ghVoiceAddCurrent()" title="Add a voice sample: the audio file is copied next to the image" style="font-size:12px; color:#9ecfff;">+ Add</button>
+                    <button class="copy-btn" onclick="ghGoToCurrent()" title="Go to: open the folder with this image selected" style="font-size:12px; color:#b890ff;">📂 Go to</button>
+                    <button class="collapse-btn" onclick="toggleCollapse(this)">▼</button>
+                </div>
+            </div>
+            <div class="collapsible-content"><div id="voice-list"></div></div>
+        </div>
+
         <div class="promptBlock" data-block-id="pos">
              <div class="promptTitle"><span>Positive Prompt</span>
                 <div class="promptTitle-actions">
@@ -652,6 +686,7 @@
 <script src="tools/quick_links.js"></script>
 <script src="tools/gallery/gallery_tag_system.js"></script>
 <script src="tools/gallery/gallery_merge_groups.js"></script>
+    <script src="tools/gallery/gallery_voice_samples.js?v=1"></script>
 <script src="tools/gallery/gallery_files.js"></script>
 <script src="tools/gallery/gallery_view_tools.js"></script>
 

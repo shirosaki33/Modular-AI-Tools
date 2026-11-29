@@ -306,6 +306,7 @@ async function renameSingleImage() {
         // Update merge-group membership (interface-only "alternate versions")
         if (typeof updateMergeGroupFileName === 'function') updateMergeGroupFileName(oldName, newName);
             if (typeof renameViewCountEntry === 'function') renameViewCountEntry(oldName, newName);
+            if (typeof ghVoiceRename === 'function') ghVoiceRename(oldName, newName);
         if (typeof renderMergeVersionStrip === 'function') renderMergeVersionStrip(newName);
 
         document.getElementById('file-name').value = newName;
@@ -398,6 +399,7 @@ async function batchRenameImages(checkboxes) {
 
             if (typeof updateMergeGroupFileName === 'function') updateMergeGroupFileName(oldName, newName);
             if (typeof renameViewCountEntry === 'function') renameViewCountEntry(oldName, newName);
+            if (typeof ghVoiceRename === 'function') ghVoiceRename(oldName, newName);
 
             count++;
         } catch (error) {
@@ -598,6 +600,7 @@ async function autoRenameNewFiles(dirHandle) {
 
             if (typeof updateMergeGroupFileName === 'function') updateMergeGroupFileName(oldName, newName);
             if (typeof renameViewCountEntry === 'function') renameViewCountEntry(oldName, newName);
+            if (typeof ghVoiceRename === 'function') ghVoiceRename(oldName, newName);
 
             renamedCount++;
         } catch (error) {

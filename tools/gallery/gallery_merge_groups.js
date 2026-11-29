@@ -439,6 +439,7 @@ function paintMergeGroupUI(primaryName, img, badge, label) {
 
     badge.textContent = `🔗 ${idx + 1}/${members.length}`;
     badge.title = `Alternate versions: ${members.join(', ')}`;
+    if (typeof ghRefreshVoiceCard === 'function' && img.closest) ghRefreshVoiceCard(img.closest('.grid-item-wrapper'));   // 🔊 follows the version being shown
 
     if (label) {
         const nameOnly = activeName.substring(0, activeName.lastIndexOf('.')) || activeName;

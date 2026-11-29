@@ -643,7 +643,7 @@ async function deleteCurrentImage() {
     const fname = document.getElementById('file-name').value;
     if (!fname) return;
     
-    if (!confirm(`Are you sure you want to permanently delete the file:\n${fname}\n(and its JSON if it exists)?`)) return;
+    if (!confirm(`Are you sure you want to permanently delete the file:\n${fname}\n(and its JSON and voice samples if they exist)?`)) return;
 
     try {
         await currentHandle.removeEntry(fname);
@@ -652,6 +652,7 @@ async function deleteCurrentImage() {
         const baseName = fname.substring(0, fname.lastIndexOf('.')) || fname;
         try { await currentHandle.removeEntry(baseName + '.json'); } catch(e) {}
         
+        if (typeof ghVoiceDelete === 'function') await ghVoiceDelete(fname);
         tagsPerFile.delete(fname);
         if (typeof removeFromMergeGroup === 'function') removeFromMergeGroup(fname);
         const gone = currentFiles.find(f => f.name === fname);

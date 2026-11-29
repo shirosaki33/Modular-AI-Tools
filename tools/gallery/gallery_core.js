@@ -450,6 +450,7 @@ async function removeDirectory() {
     if (typeof viewCountsData !== 'undefined') viewCountsData = { weekKey: '', counts: {} };
     if (typeof updateViewCountButtonsVisibility === 'function') updateViewCountButtonsVisibility();
 
+    if (typeof ghVoiceClear === 'function') ghVoiceClear();
     if (typeof mergeGroups !== 'undefined') mergeGroups.clear();
     if (typeof memberToPrimary !== 'undefined') memberToPrimary.clear();
     if (typeof groupActiveIndex !== 'undefined') groupActiveIndex.clear();
@@ -593,6 +594,7 @@ async function loadGallery(dirHandle) {
     if (typeof loadTagsIndex === 'function') await loadTagsIndex(currentHandle);
     if (typeof loadMergeGroupsIndex === 'function') await loadMergeGroupsIndex(currentHandle);
     if (typeof loadViewCountsIndex === 'function') await loadViewCountsIndex(currentHandle);
+    if (typeof loadVoiceIndex === 'function') await loadVoiceIndex(currentHandle);
     if (typeof autoRenameNewFiles === 'function') await autoRenameNewFiles(currentHandle);
     if (typeof updateViewCountButtonsVisibility === 'function') updateViewCountButtonsVisibility();
     renderGrid(); backToGrid();
@@ -630,6 +632,7 @@ window.loadSubDir1 = async function() {
     if (typeof loadTagsIndex === 'function') await loadTagsIndex(currentHandle);
     if (typeof loadMergeGroupsIndex === 'function') await loadMergeGroupsIndex(currentHandle);
     if (typeof loadViewCountsIndex === 'function') await loadViewCountsIndex(currentHandle);
+    if (typeof loadVoiceIndex === 'function') await loadVoiceIndex(currentHandle);
     if (typeof autoRenameNewFiles === 'function') await autoRenameNewFiles(currentHandle);
     if (typeof updateViewCountButtonsVisibility === 'function') updateViewCountButtonsVisibility();
     renderGrid(); backToGrid();
@@ -671,6 +674,7 @@ window.loadSubDir2 = async function() {
     if (typeof loadTagsIndex === 'function') await loadTagsIndex(currentHandle);
     if (typeof loadMergeGroupsIndex === 'function') await loadMergeGroupsIndex(currentHandle);
     if (typeof loadViewCountsIndex === 'function') await loadViewCountsIndex(currentHandle);
+    if (typeof loadVoiceIndex === 'function') await loadVoiceIndex(currentHandle);
     if (typeof autoRenameNewFiles === 'function') await autoRenameNewFiles(currentHandle);
     if (typeof updateViewCountButtonsVisibility === 'function') updateViewCountButtonsVisibility();
     renderGrid(); backToGrid();
@@ -783,6 +787,7 @@ function ghBuildCard(fileItem, idx) {
                 wrapper.dataset.primary = fileItem.name;
                 setupMergeGroupUI(wrapper, img, label, fileItem.name);
             }
+            if (typeof ghSetupVoiceCard === 'function') ghSetupVoiceCard(wrapper);   // 🔊 voice samples (after the merge UI: it shows the version on screen)
         }
         
         wrapper.appendChild(label);
@@ -1047,6 +1052,7 @@ async function openDetailView(url, fileName) {
     document.getElementById('file-name').value = fileName;
     if (typeof syncMergeActivePreview === 'function') syncMergeActivePreview(fileName);
     if (typeof renderMergeVersionStrip === 'function') renderMergeVersionStrip(fileName);
+    if (typeof ghVoiceDetailOpen === 'function') ghVoiceDetailOpen(fileName);
     if (!sameGroupSwitch && typeof registerImageView === 'function') registerImageView(fileName);
     if (typeof resetImageZoom === 'function') resetImageZoom(); // start every image at 100%, no leftover pan
     showAlert(null);
@@ -1135,6 +1141,7 @@ function backToGrid() {
     if (typeof isMergeMode !== 'undefined' && isMergeMode) cancelMergeMode();
     const mvs = document.getElementById('merge-version-strip');
     if (mvs) { mvs.classList.remove('active'); mvs.innerHTML = ''; }
+    if (typeof ghVoiceDetailClose === 'function') ghVoiceDetailClose();
     document.getElementById('detail-view').style.display = 'none';
     document.getElementById('right-col').style.display = 'none';
     document.getElementById('resizer-right').style.display = 'none'; 
