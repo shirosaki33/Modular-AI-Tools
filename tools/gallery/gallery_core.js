@@ -187,6 +187,7 @@ async function saveSidecarFile() {
         const writable = await fh.createWritable(); await writable.write(JSON.stringify(dataObj, null, 2)); await writable.close();
         
         currentJsonFiles.add(sidecarName);
+        if (typeof ghVoiceFlushLabels === 'function') await ghVoiceFlushLabels(fname);   // titles edited on other versions of the same merge group
         
         const btnSave = document.getElementById('btn-save');
         btnSave.textContent = 'Update JSON';
