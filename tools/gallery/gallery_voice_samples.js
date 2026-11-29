@@ -23,6 +23,23 @@
     let cardAudio = null, cardAudioUrl = null, cardAudioKey = null;   // the single player used by grid cards
     let detailUrls = [];                 // object URLs of the detail players (revoked on re-render)
     const cardPick = new Map();          // image name -> sample index chosen on the card (right-click)
+    let voiceLabels = new Map();         // image name -> { "<audio suffix>": { title, subtitle } }  (saved in the image's JSON as "voice_labels")
+
+    /* A label is keyed by what comes after the image's base name (".mp3", ".voice2.wav"), so it survives a rename. */
+    const sfx = (img, audio) => audio.slice(baseOf(img).length);
+    function getLabel(img, audio) {
+        const l = (voiceLabels.get(img) || {})[sfx(img, audio)] || {};
+        return { title: l.title || '', subtitle: l.subtitle || '' };
+    }
+    function setLabel(img, audio, field, val) {
+        const k = sfx(img, audio);
+        const all = voiceLabels.get(img) || {};
+        const cur = Object.assign({ title: '', subtitle: '' }, all[k] || {});
+        cur[field] = val;
+        if (!cur.title.trim() && !cur.subtitle.trim()) delete all[k]; else all[k] = { title: cur.title, subtitle: cur.subtitle };
+        if (Object.keys(all).length) voiceLabels.set(img, all); else voiceLabels.delete(img);
+    }
+    const shownTitle = (img, audio) => getLabel(img, audio).title.trim() || audio;
 
     const baseOf = n => n.substring(0, n.lastIndexOf('.')) || n;
     const isLocal = () => /^https?:$/.test(location.protocol) && ['localhost', '127.0.0.1', '[::1]', '::1'].includes(location.hostname);
@@ -33,6 +50,7 @@
     async function loadVoiceIndex(dirHandle) {
         stopCardAudio();
         voiceIndex = new Map();
+        voiceLabels = new Map();
         cardPick.clear();
         if (!dirHandle) return;
         const baseToImage = new Map();
@@ -52,6 +70,13 @@
         } catch (e) { console.warn('[Voice] could not scan the folder:', e); }
         found.sort((a, b) => a.n - b.n || a.audio.localeCompare(b.audio));
         found.forEach(f => { if (!voiceIndex.has(f.img)) voiceIndex.set(f.img, []); voiceIndex.get(f.img).push(f.audio); });
+        for (const img of voiceIndex.keys()) {                 // titles / subtitles live in the image's JSON sidecar
+            try {
+                const jf = await (await dirHandle.getFileHandle(baseOf(img) + '.json')).getFile();
+                const vl = JSON.parse(await jf.text()).voice_labels;
+                if (vl && typeof vl === 'object') voiceLabels.set(img, vl);
+            } catch (e) {}
+        }
     }
 
     async function exists(name) { try { await currentHandle.getFileHandle(name); return true; } catch (e) { return false; } }
@@ -102,6 +127,8 @@
         if (!confirm(`Delete this voice sample from the folder?\n${audioName}`)) return;
         try {
             await currentHandle.removeEntry(audioName);
+            const lk = sfx(imageName, audioName), la = voiceLabels.get(imageName);
+            if (la && la[lk]) { delete la[lk]; if (!Object.keys(la).length) voiceLabels.delete(imageName); }
             voiceIndex.set(imageName, samplesOf(imageName).filter(n => n !== audioName));
             if (!voiceIndex.get(imageName).length) voiceIndex.delete(imageName);
             if (cardAudioKey && cardAudioKey.startsWith(imageName + '|')) stopCardAudio();
@@ -120,6 +147,7 @@
             return m ? newBase + (m[2] ? '.voice' + m[2] : '') + m[3] : a;
         });
         voiceIndex.delete(oldName);
+        if (voiceLabels.has(oldName)) { voiceLabels.set(newName, voiceLabels.get(oldName)); voiceLabels.delete(oldName); }
         voiceIndex.set(newName, moved);                      // the index changes now; the files follow in the background
         if (cardPick.has(oldName)) { cardPick.set(newName, cardPick.get(oldName)); cardPick.delete(oldName); }
         const job = (async () => {
@@ -143,6 +171,7 @@
         const list = samplesOf(imageName);
         for (const a of list) { try { await currentHandle.removeEntry(a); } catch (e) {} }
         voiceIndex.delete(imageName);
+        voiceLabels.delete(imageName);
         cardPick.delete(imageName);
         stopCardAudio();
     }
@@ -212,7 +241,8 @@
         btn.style.display = 'inline-flex';
         btn.classList.toggle('playing', playing);
         btn.textContent = (playing ? '⏹' : '🔊') + (list.length > 1 ? ` ${idx + 1}/${list.length}` : '');
-        btn.title = `${list[idx]}\nClick: ${playing ? 'stop' : 'play'}` + (list.length > 1 ? ' · Right-click: next sample' : '');
+        const lb = getLabel(name, list[idx]);
+        btn.title = `${lb.title.trim() || list[idx]}${lb.subtitle.trim() ? ' - ' + lb.subtitle.trim() : ''}\nClick: ${playing ? 'stop' : 'play'}` + (list.length > 1 ? ' · Right-click: next sample' : '');
     }
 
     function setupVoiceCard(wrapper) {
@@ -261,12 +291,33 @@
             const top = document.createElement('div');
             top.className = 'voice-row-top';
             const label = document.createElement('span');
-            label.className = 'voice-row-name'; label.textContent = audioName; label.title = audioName;
+            label.className = 'voice-row-name'; label.textContent = shownTitle(imageName, audioName); label.title = audioName;
             const del = document.createElement('button');
             del.type = 'button'; del.className = 'voice-row-del'; del.textContent = '✖'; del.title = 'Delete this sample from the folder';
             del.onclick = () => removeVoiceSample(imageName, audioName);
             top.appendChild(label); top.appendChild(del);
             row.appendChild(top);
+            const sub = document.createElement('div');           // subtitle, shown under the title (hidden while empty)
+            sub.className = 'voice-row-sub'; sub.textContent = getLabel(imageName, audioName).subtitle;
+            sub.style.display = sub.textContent.trim() ? '' : 'none';
+            row.appendChild(sub);
+            const edit = document.createElement('div');          // only visible in Edit mode
+            edit.className = 'voice-edit';
+            const mk = (field, ph) => {
+                const inp = document.createElement('input');
+                inp.type = 'text'; inp.className = 'voice-label-input'; inp.placeholder = ph;
+                inp.value = getLabel(imageName, audioName)[field];
+                inp.addEventListener('input', () => {
+                    setLabel(imageName, audioName, field, inp.value);
+                    label.textContent = shownTitle(imageName, audioName);
+                    sub.textContent = getLabel(imageName, audioName).subtitle;
+                    sub.style.display = sub.textContent.trim() ? '' : 'none';
+                });
+                return inp;
+            };
+            edit.appendChild(mk('title', 'Title (default: ' + audioName + ')'));
+            edit.appendChild(mk('subtitle', 'Subtitle (optional)'));
+            row.appendChild(edit);
             list.appendChild(row);
             try {
                 const url = await fileUrl(audioName);
@@ -349,7 +400,7 @@
     }
 
     /* ---------------- clear on "Remove Path" ---------------- */
-    function clearAll() { stopCardAudio(); voiceIndex = new Map(); cardPick.clear(); onDetailClose(); }
+    function clearAll() { stopCardAudio(); voiceIndex = new Map(); voiceLabels = new Map(); cardPick.clear(); onDetailClose(); }
 
     window.loadVoiceIndex = loadVoiceIndex;
     window.ghSetupVoiceCard = setupVoiceCard;
@@ -359,6 +410,7 @@
     window.ghVoiceDetailOpen = onDetailOpen;
     window.ghVoiceDetailClose = onDetailClose;
     window.ghVoiceClear = clearAll;
+    window.ghVoiceLabelsFor = img => { const l = voiceLabels.get(img); return l && Object.keys(l).length ? l : undefined; };   // used by Save JSON
     window.ghVoiceAddCurrent = () => addVoiceSamples(document.getElementById('file-name').value);
     window.ghGoToCurrent = () => goToImage(document.getElementById('file-name').value);
 })();

@@ -178,7 +178,8 @@ async function saveSidecarFile() {
         sampler:    document.getElementById('val-sampler').value,
         checkpoint: document.getElementById('val-ckpt').value,
         loras:      formattedLoras,
-        size:       document.getElementById('val-size').value
+        size:       document.getElementById('val-size').value,
+        voice_labels: (typeof ghVoiceLabelsFor === 'function') ? ghVoiceLabelsFor(fname) : undefined   // voice sample titles / subtitles (omitted when empty)
     };
     
     try {
