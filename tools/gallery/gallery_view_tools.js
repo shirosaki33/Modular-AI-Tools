@@ -264,6 +264,29 @@ function rekeyViewCountsAfterSettingsChange() {
     if (typeof renderAllViewCountBadges === 'function') renderAllViewCountBadges();
 }
 
+/* Settings > "Clean counts": forces ALL view counters of the current folder
+   back to zero (weekly + monthly), keeping the current period keys so
+   counting simply restarts from 0. Saves to the folder file right away. */
+async function cleanViewCounts() {
+    if (!currentHandle) {
+        showAlert('⚠️ Open a folder first.', 'warn');
+        return;
+    }
+    const total = Object.keys(viewCountsData.weekCounts || {}).length +
+                  Object.keys(viewCountsData.monthCounts || {}).length;
+    if (!confirm('Reset ALL view counters (weekly and monthly) of this folder to zero?\nThis cannot be undone.')) return;
+
+    viewCountsData = {
+        weekKey: getCurrentWeekKey(),
+        weekCounts: {},
+        monthKey: getCurrentMonthKey(),
+        monthCounts: {}
+    };
+    await persistViewCounts();
+    if (typeof renderAllViewCountBadges === 'function') renderAllViewCountBadges();
+    showAlert(total ? '🧹 View counts cleaned.' : '🧹 View counts were already empty.', 'success');
+}
+
 function getImageViewCounts(fileName) {
     return {
         week:  (viewCountsData.weekCounts  && viewCountsData.weekCounts[fileName])  || 0,
