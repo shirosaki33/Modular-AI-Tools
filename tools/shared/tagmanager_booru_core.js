@@ -238,6 +238,32 @@
         const host = () => cfg.host();
         const cache = () => (window[cfg.cacheVar] = window[cfg.cacheVar] || {});
         const bump = () => { window[cfg.versionVar] = (window[cfg.versionVar] || 0) + 1; };
+        /* ---------- SEARCH INDEX (autocomplete) ----------
+           The autocomplete used to walk EVERY tag of the cache on each keystroke (Object.entries of 300k+ entries, twice per
+           keystroke, on the page thread) = the typing froze. Now: the keys sorted by post count (most used first), built once;
+           a search stops as soon as it has `limit` hits. Tags added/changed later go to `extra` (always checked).
+           The index is rebuilt only when the cache object was replaced or changed in a way the helpers below do not follow. */
+        let sidx = null;   // { ref, ver, keys, extra }
+        const searchIndex = () => {
+            const c = cache(), ver = window[cfg.versionVar] || 0;
+            if (sidx && sidx.ref === c && sidx.ver === ver) return sidx;
+            const names = [];
+            for (const k in c) { const e = c[k]; if (e && (e.count || 0) > 0) names.push(k); }
+            let keys;
+            const SH = 2097152;                                   // 2^21: room for index in the low part, count in the high part
+            if (names.length < SH) {                               // native numeric sort of packed numbers: far faster than a comparator
+                const v = new Float64Array(names.length);
+                for (let i = 0; i < names.length; i++) v[i] = c[names[i]].count * SH + i;
+                v.sort();
+                keys = new Array(names.length);
+                for (let j = names.length - 1, o = 0; j >= 0; j--, o++) keys[o] = names[v[j] % SH];
+            } else keys = names.sort((a, b) => (c[b].count || 0) - (c[a].count || 0));
+            sidx = { ref: c, ver, keys, extra: new Set() };
+            return sidx;
+        };
+        // bump() that keeps the index valid (only for changes the index follows: put / deletions / the ones that call indexAdd)
+        const keepIndex = () => { const ok = sidx && sidx.ver === (window[cfg.versionVar] || 0); bump(); if (ok) sidx.ver = window[cfg.versionVar]; };
+        const indexAdd = (key) => { if (sidx) sidx.extra.add(key); };
         const isLocalMode = () => !!window[cfg.localModeVar];
         const enabled = () => window.danbooruInfoEnabled !== false;
         const cancelled = () => !!window[cfg.cancelVar] || !enabled();
@@ -251,7 +277,7 @@
         const storeOn = () => useFile() && enabled() && wikiMode() !== 'off';
         const fullOn = () => storeOn() && wikiMode() === 'full';
         const textMissing = key => !window.WikiFull.has(cfg.id, key, fullOn());
-        const put = (key, patch) => { cache()[key] = Object.assign({}, cache()[key] || {}, patch); bump(); return cache()[key]; };
+        const put = (key, patch) => { cache()[key] = Object.assign({}, cache()[key] || {}, patch); keepIndex(); indexAdd(key); return cache()[key]; };
         const log = (...a) => console.log(`[${cfg.label}]`, ...a);
 
         /* ---------- COOLDOWN / STANDBY (rate limit guard) ----------
@@ -328,7 +354,7 @@
             e[cfg.unknownFlag] = true;
             e[cfg.verifiedFlag] = true;
             delete cache()[key];
-            bump();
+            keepIndex();
             scheduleUnknownSave();
         }
         function unmarkUnknown(key) {
@@ -337,7 +363,7 @@
             delete e[cfg.unknownFlag];
             delete e[cfg.verifiedFlag];
             if (!Object.keys(e).some(k => k !== 'ts')) delete window.unknownTagsCache[key];
-            bump();
+            keepIndex();
             scheduleUnknownSave();
         }
 
@@ -869,13 +895,21 @@
             const queryLower = String(query || '').trim().toLowerCase().replace(/_/g, ' ');
             if (!queryLower) return [];
             const localResults = [];
-            for (const [key, entry] of Object.entries(cache())) {
-                if (!key.includes(queryLower) || !confirmedEntry(key, entry)) continue;
+            const c = cache(), ix = searchIndex(), seenLocal = new Set();
+            const consider = (key) => {
+                if (!key.includes(queryLower) || seenLocal.has(key)) return false;
+                const entry = c[key];
+                if (!confirmedEntry(key, entry)) return false;
+                seenLocal.add(key);
                 localResults.push({
                     name: key, post_count: entry.count || 0, category: entry.category || 0,
                     isAlias: !!entry.aliasTo, aliasTo: entry.aliasTo || null, isDeprecated: !!entry.isDeprecated
                 });
-            }
+                return true;
+            };
+            // most used first: the first `limit` hits are already the answer, no need to look at the rest
+            for (let i = 0, hits = 0, ks = ix.keys; i < ks.length && hits < limit; i++) if (consider(ks[i])) hits++;
+            ix.extra.forEach(consider);                          // tags added after the index was built
             localResults.sort((a, b) => b.post_count - a.post_count);
 
             // opts.localOnly: instant answer from the cache (file), no network. The caller then runs
@@ -959,7 +993,7 @@
                 const last = Math.max(e.ts || 0, e.wikiTs || 0, e.aliasTs || 0);
                 if (last && (now - last) > TTL.prune) { delete cache()[key]; removed++; }
             });
-            if (removed > 0) { bump(); schedulePersist(); log(`Maintenance prune (IndexedDB): removed ${removed} entr(ies) with no activity for 180+ days.`); }
+            if (removed > 0) { keepIndex(); schedulePersist(); log(`Maintenance prune (IndexedDB): removed ${removed} entr(ies) with no activity for 180+ days.`); }
         }
 
         // Migração única: unknown antigos (sem o selo verifiedFlag) voltam a ser checados.
@@ -976,7 +1010,7 @@
                         released++;
                     }
                 });
-                if (released > 0) { bump(); await window.saveUnknownTags(); }
+                if (released > 0) { keepIndex(); await window.saveUnknownTags(); }
                 await window.saveSetting(cfg.migrationKey, true);
                 log(`Migration: ${released} old "unknown" tag(s) released to be checked again.`);
             } catch (e) {
@@ -999,9 +1033,9 @@
                     let n = 0;
                     Object.keys(disk).forEach(k => {
                         const d = disk[k], m = mem[k];
-                        if (d && typeof d === 'object' && (!m || stamp(d) > stamp(m))) { mem[k] = d; n++; }
+                        if (d && typeof d === 'object' && (!m || stamp(d) > stamp(m))) { mem[k] = d; n++; indexAdd(k); }
                     });
-                    if (n) bump();
+                    if (n) keepIndex();
                 });
                 await window.loadUnknownTags();
                 try {
@@ -1044,6 +1078,7 @@
 
                 window[cfg.cacheVar] = Object.assign(window[cfg.cacheVar] || {}, json);
                 bump();
+                setTimeout(() => { try { searchIndex(); } catch (e) {} }, 1500);   // build the search index while idle, not on the first keystroke
                 if (needsSync) await persist();
             } else {
                 window[cfg.localModeVar] = false;
@@ -1118,9 +1153,9 @@
                     if (!row || !row.name || !(parseInt(row.post_count) > 0)) continue;
                     const key = toKey(row.name);
                     if (cache()[key] || isUnknown(key)) continue;
-                    cache()[key] = Object.assign(rowPatch(row, now), { aliasTo: null, aliasChecked: true, aliasTs: now }); added++;   // it is listed with posts: a real tag, not an alias
+                    cache()[key] = Object.assign(rowPatch(row, now), { aliasTo: null, aliasChecked: true, aliasTs: now }); added++; indexAdd(key);   // it is listed with posts: a real tag, not an alias
                 }
-                if (added) { bump(); schedulePersist(); }
+                if (added) { keepIndex(); schedulePersist(); }
                 return { ok: true, n: rows.length, added, end: rows.length < limit };
             } catch (e) {
                 return { ok: false };

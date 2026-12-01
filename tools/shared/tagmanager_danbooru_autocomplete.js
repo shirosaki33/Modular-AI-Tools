@@ -70,9 +70,14 @@ function _acColor(source) {
     return c[source] || c.unknown;
 }
 
-function getUsedTagSuggestions(query) {
-    const counts = new Map();
+/* Counts of every tag used in the dataset. Rebuilt at most once per 2 s: it used to be rebuilt on every keystroke (and twice per
+   keystroke), splitting the text of EVERY image each time. */
+let _acUsedCache = null;
+function _acUsedCounts() {
     const files = (typeof imageFiles !== 'undefined') ? imageFiles : [];
+    const now = Date.now();
+    if (_acUsedCache && _acUsedCache.files === files && _acUsedCache.n === files.length && now - _acUsedCache.ts < 2000) return _acUsedCache.list;
+    const counts = new Map();
     files.forEach(img => {
         if (img.hidden || !img.content) return;
         img.content.split(',').forEach(t => {
@@ -81,7 +86,16 @@ function getUsedTagSuggestions(query) {
             counts.set(cleanTag, (counts.get(cleanTag) || 0) + 1);
         });
     });
-    return Array.from(counts.entries()).filter(([tag]) => tag.toLowerCase().includes(query)).sort((a, b) => b[1] - a[1]).slice(0, 8);
+    const list = Array.from(counts.entries()).map(([tag, n]) => [tag, n, tag.toLowerCase()]).sort((a, b) => b[1] - a[1]);
+    _acUsedCache = { files, n: files.length, ts: now, list };
+    return list;
+}
+function getUsedTagSuggestions(query) {
+    const out = [];
+    for (const [tag, n, low] of _acUsedCounts()) {
+        if (low.includes(query)) { out.push([tag, n]); if (out.length >= 8) break; }   // sorted by use: the first 8 hits are the answer
+    }
+    return out;
 }
 
 /* =========================================================================
