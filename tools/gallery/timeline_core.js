@@ -909,7 +909,43 @@ async function tlRunFolderChecks(scanId) {
 }
 const depthOk = rel => (rel === '' ? 0 : rel.split('/').length) < TL_MAX_DEPTH;
 
+/* ---------------------------------------------------------------
+   PER-DIRECTORY SCROLL POSITION
+   Switching to another saved directory and coming back returns to the same spot (first visible image of the grid)
+   instead of the top. The spot is stored by image name + folder, so it survives a change of Newest/Oldest.
+   --------------------------------------------------------------- */
+const TL_POS_STORE = 'tl_dir_scroll_pos_v1';
+function tlPosMap() { try { return JSON.parse(localStorage.getItem(TL_POS_STORE) || '{}') || {}; } catch (e) { return {}; } }
+function tlPosWrite(map) {
+    try {
+        const keys = Object.keys(map);
+        if (keys.length > 100) keys.slice(0, keys.length - 100).forEach(k => delete map[k]);
+        localStorage.setItem(TL_POS_STORE, JSON.stringify(map));
+    } catch (e) {}
+}
+function tlSaveRootAnchor() {
+    if (!tlRoot) return;
+    tlCaptureAnchor();                                  // live position (when an image is open, the one kept when it was opened)
+    const map = tlPosMap();
+    delete map[tlRoot.name];                            // re-insert: most recently used directories stay last
+    if (tlLastAnchor && (tlInDetail || $tl('grid-view').scrollTop > 2)) map[tlRoot.name] = tlLastAnchor;
+    tlPosWrite(map);
+}
+function tlRestoreRootAnchor(name) {
+    const a = tlPosMap()[name];
+    if (!a) return;
+    const idx = tlFlat.findIndex(it => it.name === a.name && it.folder.relPath === a.rel);
+    if (idx < 0) return;                                // that image is gone: stay at the top
+    currentPage = Math.floor(idx / itemsPerPage) + 1;
+    renderGrid();
+    const grid = $tl('grid-view');
+    const card = grid.querySelector(`.grid-item-wrapper[data-i="${idx}"]`);
+    if (card) grid.scrollTop += card.getBoundingClientRect().top - grid.getBoundingClientRect().top - (a.off || 0);
+    tlLastAnchor = a;
+}
+
 async function tlLoadRoot(handle, keepState, forceScan) {
+    if (!keepState) tlSaveRootAnchor();                 // remember where the directory being left was
     const scanId = ++tlScanId;
     const prevPage = currentPage;
     const prevScroll = $tl('grid-view').scrollTop;
@@ -968,6 +1004,7 @@ async function tlLoadRoot(handle, keepState, forceScan) {
     currentPage = keepState ? prevPage : 1;
     renderGrid();
     renderFolderSidebar();
+    if (!keepState) tlRestoreRootAnchor(handle.name);
     if (keepState && !tlDynamic) $tl('grid-view').scrollTop = prevScroll;
     tlUpdateHeaderText();
     if (fromCache) {
