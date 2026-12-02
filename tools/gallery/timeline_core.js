@@ -928,6 +928,7 @@ async function tlLoadRoot(handle, keepState, forceScan) {
     const prevScroll = $tl('grid-view').scrollTop;
 
     tlInDetail = false;
+    if (!keepState) $tl('grid-view').scrollTop = 0;
     tlResetData();
     tlRoot = handle; rootHandle = handle; currentHandle = handle;
     if (!keepState) tlApplyDirSort(handle.name);
@@ -980,7 +981,9 @@ async function tlLoadRoot(handle, keepState, forceScan) {
     }
     tlRecompute();
     currentPage = keepState ? prevPage : 1;
+    if (!keepState) $tl('grid-view').scrollTop = 0;     // another directory always opens at the top
     renderGrid();
+    if (!keepState) $tl('grid-view').scrollTop = 0;
     renderFolderSidebar();
     if (keepState && !tlDynamic) $tl('grid-view').scrollTop = prevScroll;
     tlUpdateHeaderText();
