@@ -24,7 +24,7 @@ a{color:var(--ac);text-decoration:none}a:hover{color:#fff;text-decoration:underl
 #topbar{display:flex;align-items:center;gap:10px;padding:12px 20px;min-height:54px;background:#0d0d0d;box-shadow:0 4px 6px rgba(0,0,0,.3);z-index:20}
 .topbar-section{flex:1;display:flex;align-items:center;gap:8px}.center{justify-content:center}.right{justify-content:flex-end;position:relative}
 #app-title{font-size:18px;font-weight:700;color:#fff;white-space:nowrap}
-#help-btn{padding:5px 11px;color:#888;background:none}#help-btn:hover{color:var(--ac)}
+
 #help-pop{display:none;position:absolute;top:44px;right:0;width:320px;padding:14px 16px;background:#111827;border:1px solid #263b5a;border-radius:10px;z-index:1100;box-shadow:0 8px 24px rgba(0,0,0,.85);color:#ccc;font-size:12px}
 #help-pop.open{display:block}#help-pop h4{margin-bottom:8px;color:#9ecfff;font-size:12px}#help-pop ul{padding-left:18px}#help-pop li{margin-bottom:6px}#help-pop code{color:var(--ac)}
 /* filtros */
@@ -42,7 +42,16 @@ a{color:var(--ac);text-decoration:none}a:hover{color:#fff;text-decoration:underl
 .cat{padding:8px 10px;border-radius:8px;cursor:pointer;color:#bbb;display:flex;justify-content:space-between;gap:8px}
 .cat:hover{background:var(--cd)}.cat.on{background:#0d1f18;color:var(--ac);font-weight:600}.cat.dim{opacity:.5}
 .cat i{font-style:normal;color:var(--mu);font-size:11px}.rt{display:flex;align-items:center;gap:4px}.hide{opacity:.4;font-size:12px}.hide:hover{opacity:1}
+/* settings (gear) panel */
+/* same look as the ⚙️ / ❓ / ➕ buttons of the other apps */
+#gear-btn,#help-btn,#civ-btn{background:none;font-size:18px;padding:5px 11px;color:#888;border:1px solid #333;border-radius:6px;cursor:pointer;transition:.15s;line-height:1;font-weight:bold}#gear-btn:hover,#help-btn:hover,#civ-btn:hover{color:#00ff99;border-color:#00ff99}#civ-btn{font-size:13px}
+#gear-pop{display:none;position:absolute;top:44px;right:0;width:360px;max-height:80vh;overflow:auto;padding:14px 16px;background:#111827;border:1px solid #263b5a;border-radius:10px;z-index:1100;box-shadow:0 8px 24px rgba(0,0,0,.85);color:#ccc;font-size:12px}
+#gear-pop.open{display:block}#gear-pop h4{margin-bottom:6px;color:#9ecfff;font-size:12px}#gear-pop h5{margin:14px 0 6px;font-size:10px;color:var(--mu);letter-spacing:.06em;text-transform:uppercase}
+#gear-pop .gr{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 0;border-bottom:1px solid #1d2a40}#gear-pop .gr>div{min-width:0}#gear-pop .gr b{display:block;color:#fff;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#gear-pop .gr small{display:block;color:var(--mu);font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#gear-pop button{padding:5px 10px;font-size:12px}
+#gear-pop .gb{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}#gear-pop label{display:flex;align-items:center;gap:8px;margin:6px 0;color:#bbb;font-size:12px}#gear-pop input[type=range]{accent-color:var(--ac);flex:1}
 /* grid */
+.gh{grid-column:1/-1;display:flex;align-items:baseline;gap:8px;padding:10px 2px 4px;margin-top:4px;border-bottom:1px solid var(--bd);font-size:14px;font-weight:700;color:var(--ac);min-width:0}.gh:first-child{margin-top:0;padding-top:0}.gh i{font-style:normal;font-weight:400;font-size:11px;color:var(--mu)}.gh span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #grid{flex:1;overflow:auto;padding:16px 20px;display:grid;grid-template-columns:repeat(auto-fill,minmax(var(--sz,160px),1fr));grid-auto-rows:max-content;gap:14px;align-content:start}
 .card{background:var(--pn);border:1px solid var(--bd);border-radius:12px;overflow:hidden;cursor:pointer;position:relative;min-width:0}
 .card:hover{border-color:var(--ac)}.card.off{opacity:.5}.card.off img,.card.off .ph{filter:grayscale(1)}
@@ -104,30 +113,39 @@ pre{max-height:300px;overflow:auto;font-size:11px;color:#777;white-space:pre-wra
 </head>
 <body>
 <div id="topbar">
-  <div class="topbar-section"><button class="pri" onclick="addFolder()">+ Add folder</button><button onclick="addFiles()">Add files</button><button onclick="clearFolders()" title="Removes every saved folder from the list (browser and the copy in local/). Model files are not touched. Use it when a saved folder stops opening." style="color:#ff8080">🗑️ Clear folders</button></div>
+  <div class="topbar-section"><button class="pri" onclick="addFolder()">+ Add folder</button></div>
   <div class="topbar-section center"><span id="app-title">📚 Model Evaluate 📚</span></div>
   <div class="topbar-section right" id="topbar-right">
-    <label class="chk" title="ON: opening a model rechecks Civitai (refreshes images, author text and versions). OFF: only the Recheck button does."><input type="checkbox" id="arc" checked> Auto-recheck</label>
-    <button onclick="runQueue(1)" title="Look up Civitai by hash. Only files that are not in the cache yet. Includes checkpoints (large files are hashed, which can take a while).">Check Civitai</button>
-    <span style="position:relative"><button id="help-btn" title="Help">?</button><div id="help-pop"><h4>About Model Evaluate</h4><ul>
+        <button id="civ-btn" onclick="runQueue(1)" title="Look up Civitai by hash. Only files that are not in the cache yet. Includes checkpoints (large files are hashed, which can take a while).">Check Civitai</button>
+    <span style="position:relative"><button id="help-btn" title="Help">❓</button><div id="help-pop"><h4>About Model Evaluate</h4><ul>
       <li>Reads <code>.safetensors</code> and <code>.ckpt</code> files: LoRAs, checkpoints <b>and diffusion models</b> (UNet/DiT only, like ComfyUI's <code>diffusion_models</code> folder). The sidebar splits the files into <b>Library - LoRA</b> and <b>Library - Checkpoints</b> (checkpoints, diffusion models and other non-LoRA files).</li>
       <li>Only the <strong>first</strong> Civitai image is saved next to the model as <code>name.preview.png</code> (or jpg/webp). The others are view-only.</li>
       <li>Opening a model rechecks Civitai so previews and author text stay up to date.</li>
       <li>Checkpoints and diffusion models are several GB: they are <b>not</b> hashed automatically. Click <b>Check Civitai</b> to hash them (it can take a while); opening one also checks it.</li>
+      <li>The <b>⚙</b> button holds the library folders (with <b>📂 Go to</b>), Add files, Clear folders, Auto-recheck, Dynamic page change and Card size.</li>
+      <li>The folder list is a tree up to <b>5 levels</b> deep (library folder + 4 subfolders); picking a folder shows everything inside it, and deeper folders count as their 5th-level parent. The <b>Hide folder</b> button next to the folder list hides a whole folder (and its subfolders) from <b>All folders</b>; hidden folders stay listed under <b>Hidden folders</b> so you can still open or unhide them. <b>Group by</b> splits the grid into sections by base model or folder.</li>
       <li>Use ★ to favorite models. The eye icon hides a category <b>and its models from All</b>; <b>🗂 Categories</b> builds your own from selected models.</li>
       <li>Cache lives in <code>local/</code> on localhost and/or <code>lora_evaluate_cache.json</code> in your library folders.</li>
       <li><b>Localhost only:</b> in the detail view, <b>📂 Go to</b> opens the file's folder, <b>⏸ Disable</b> renames it to <code>.disabled</code> so ComfyUI and other tools stop finding it (<b>▶ Enable</b> undoes it; see the <b>Disabled</b> category), and <b>🗑 Delete</b> removes it from the disk for good.</li>
       <li>Works best in Chrome or Edge (File System Access API).</li></ul></div></span>
+    <span style="position:relative"><button id="gear-btn" title="Settings">⚙️</button><div id="gear-pop"><h4>Settings</h4>
+      <h5>Library folders</h5><div id="gl"></div>
+      <div class="gb"><button id="gsel" onclick="goSel()">📂 Go to selected folder</button><button onclick="addFiles()">Add files</button><button onclick="clearFolders()" title="Removes every saved folder from the list (browser and the copy in local/). Model files are not touched. Use it when a saved folder stops opening." style="color:#ff8080">🗑️ Clear folders</button></div>
+      <h5>Behavior</h5>
+      <label class="chk" title="ON: opening a model rechecks Civitai (refreshes images, author text and versions). OFF: only the Recheck button does."><input type="checkbox" id="arc" checked> Auto-recheck</label>
+      <label class="chk" title="Pages load and unload while you scroll, so you never need the page buttons"><input type="checkbox" id="dyn" checked onchange="onDyn()"> Dynamic page change</label>
+      <h5>View</h5>
+      <label>Card size <input type="range" min="110" max="320" value="160" oninput="$('grid').style.setProperty('--sz',this.value+'px')"></label>
+    </div></span>
   </div>
 </div>
 <div id="bar">
-  <select id="fd" onchange="page=1;render()"><option value="">All folders</option></select>
+  <select id="fd" onchange="page=1;render()" title="Folders up to 5 levels deep. Picking a folder shows the models of its subfolders too."><option value="">All folders</option></select><button id="fdh" onclick="toggleFolderHide()" disabled title="Pick a folder first. Hidden folders (and their subfolders) disappear from All folders and from the category counts, but you can still open them from the folder list.">👁️ Hide folder</button><button id="fdg" onclick="goSel()" disabled title="Pick a folder first. Opens the selected folder in the file manager (localhost only).">📂 Go to</button>
 
   <input type="text" id="q" placeholder="Filter by name…" oninput="page=1;debRender()">
   <button onclick="asc=!asc;page=1;render()" title="Reverse order">⇅</button>
   <select id="so" onchange="page=1;render()"><option value="name">Name</option><option value="size">Size</option><option value="date">Date</option><option value="base">Base</option></select>
-  <label title="Pages load and unload while you scroll, so you never need the page buttons"><input type="checkbox" id="dyn" checked onchange="onDyn()"> Dynamic page change</label>
-  <label>Card size <input type="range" min="110" max="320" value="160" oninput="$('grid').style.setProperty('--sz',this.value+'px')"></label>
+  <select id="gp" onchange="setGroup(this.value)" title="Split the grid into sections. The sort order above is applied inside each section."><option value="">No grouping</option><option value="base">Group by base model</option><option value="folder">Group by folder</option></select>
   <button onclick="rescan()" title="Rescan folders">↻</button>
 </div>
 <div id="notice"><span id="ntx"></span><button id="nbt">Allow</button></div>
@@ -167,7 +185,7 @@ const API='https://civitai.com/api/v1/',CACHE_PATH='local/lora_evaluate_cache.js
 const EXT=/\.(safetensors|ckpt)(\.disabled)?$/i,isOff=it=>/\.disabled$/i.test(it.name),base=n=>String(n||'').replace(/\.disabled$/i,''),GB15=1.5*1073741824;
 const PREV=['.preview.png','.preview.jpg','.preview.jpeg','.preview.webp','.png','.jpg','.jpeg','.webp'],SIZES=[25,50,75,100];
 const isLocal=['localhost','127.0.0.1','[::1]'].includes(location.hostname);
-let autoRC=true,roots=[],items=[],view=[],all=[],cat='All',cur=-1,asc=true,scale=1,tx=0,ty=0,gal=[],gi=0,page=1,per=100,busy=false,cache={},saveT,chain=Promise.resolve(),mode='none',favs=new Set(),hidden=new Set();
+let autoRC=true,roots=[],items=[],view=[],all=[],cat='All',cur=-1,asc=true,scale=1,tx=0,ty=0,gal=[],gi=0,page=1,per=100,busy=false,cache={},saveT,chain=Promise.resolve(),mode='none',favs=new Set(),hidden=new Set(),hiddenFolders=new Set(),shownFolders=new Set(),grp='',gcnt=new Map();
 const tried=new Set();let stamp=0;const debRender=(()=>{let t;return()=>{clearTimeout(t);t=setTimeout(render,120)}})();
 
 /* ---------- IndexedDB (handles de pasta + favoritos) ---------- */
@@ -180,8 +198,8 @@ async function clearFolders(){if(!confirm('Remove ALL saved folders from the lis
   const keys=(await idbAll()).map(x=>x[0]);if(meDirs)await meDirs.clearDirs(keys);else for(const k of keys)await idbOp('h',s=>s.delete(k),1);location.reload()}
 const idbOp=async(store,fn,rw)=>{const d=await idb();return new Promise((ok,no)=>{const t=d.transaction(store,rw?'readwrite':'readonly'),q=fn(t.objectStore(store));t.oncomplete=()=>ok(q&&q.result);t.onerror=()=>no(t.error)})};
 const idbAll=async()=>{const d=await idb();return new Promise(ok=>{const s=d.transaction('h').objectStore('h'),k=s.getAllKeys(),v=s.getAll();s.transaction.oncomplete=()=>ok(k.result.map((x,i)=>[x,v.result[i]]))})};
-async function loadPrefs(){try{favs=new Set(await idbOp('kv',s=>s.get('favorites'))||[]);hidden=new Set(await idbOp('kv',s=>s.get('hiddenCats'))||[]);autoRC=(await idbOp('kv',s=>s.get('autoRecheck')))!==false;$('arc').checked=autoRC}catch{}}
-const savePrefs=()=>{idbOp('kv',s=>s.put([...favs],'favorites'),1).catch(()=>{});idbOp('kv',s=>s.put([...hidden],'hiddenCats'),1).catch(()=>{})};
+async function loadPrefs(){try{favs=new Set(await idbOp('kv',s=>s.get('favorites'))||[]);hidden=new Set(await idbOp('kv',s=>s.get('hiddenCats'))||[]);hiddenFolders=new Set(await idbOp('kv',s=>s.get('hiddenFolders'))||[]);shownFolders=new Set(await idbOp('kv',s=>s.get('shownFolders'))||[]);autoRC=(await idbOp('kv',s=>s.get('autoRecheck')))!==false;$('arc').checked=autoRC}catch{}}
+const savePrefs=()=>{idbOp('kv',s=>s.put([...favs],'favorites'),1).catch(()=>{});idbOp('kv',s=>s.put([...hidden],'hiddenCats'),1).catch(()=>{});idbOp('kv',s=>s.put([...hiddenFolders],'hiddenFolders'),1).catch(()=>{});idbOp('kv',s=>s.put([...shownFolders],'shownFolders'),1).catch(()=>{})};
 const isFav=it=>favs.has(it.key)||(it._hash&&favs.has(it._hash));
 function toggleFav(it,e){e&&(e.preventDefault(),e.stopPropagation());const k=it._hash||it.key;isFav(it)?(favs.delete(k),favs.delete(it.key)):favs.add(k);savePrefs();cur>=0?showDetail(cur,1):render()}
 
@@ -242,7 +260,9 @@ const CLS=[[/z\s*image|zimage/,'Z-Image'],[/krea/,'Krea'],[/qwen/,'Qwen'],[/flux
 function classify(it){const c=rec(it)||{},t=[c.base,fv(it.meta,['ss_base_model_version','modelspec.architecture','ss_sd_model_name','base_model','sd_model_name','modelspec.base','lora_base_model']),it.name].join(' ').toLowerCase().replace(/[_-]+/g,' ');return(CLS.find(([r])=>r.test(t))||[,'Other'])[1]}
 const dimAlpha=m=>{const a=fv(m,['ss_network_dim','network_dim','lora_rank','rank','dim']),b=fv(m,['ss_network_alpha','network_alpha','alpha']);return a&&b?a+'/'+b:a||b||''};
 const trigger=it=>{const c=rec(it);return c&&c.trained&&c.trained[0]||fv(it.meta,['activation_text','activation_tag','trigger_word','trigger_phrase','trigger'])||''};
-const folderOf=it=>it.rel?it.root.name+'/'+it.rel:it.root.name;
+const MAXD=5;   /* folder tree depth: library folder + 4 subfolder levels; deeper models belong to their 5th-level folder */
+const folderOf=it=>[it.root.name,...(it.rel?it.rel.split('/'):[])].slice(0,MAXD).join('/');
+const inF=(it,f)=>{const k=folderOf(it);return k===f||k.startsWith(f+'/')};
 
 const lazyPv=new Map();
 async function dirFor(root,rel){root._d=root._d||new Map();if(!rel)return root.handle;let h=root._d.get(rel);if(h)return h;let d=root.handle;for(const part of rel.split('/'))d=await d.getDirectoryHandle(part);root._d.set(rel,d);return d}
@@ -339,10 +359,29 @@ const CATS=['All','Illustrious','Pony','Anima','NoobAI','SDXL','SD 1.5','SD 3','
 const inCatRaw=(it,k)=>{const s=st(it);return k.startsWith('k:')?kindOf(it)===k.slice(2):k==='Disabled'?isOff(it):k==='Favorites'?isFav(it):k==='Outdated'?s==='outdated':k==='Not found'?s==='notfound':k==='Local only'?!s:k.startsWith('c:')?!!(window.ccHas&&ccHas(it,k.slice(2))):it.cls===k};
 const inCat=(it,k)=>{if(k!=='All')return inCatRaw(it,k);for(const h of hidden)if(inCatRaw(it,h))return false;return true};
 function counts(cc){const c={},add=k=>c[k]=(c[k]||0)+1;
-  for(const it of items){if(!kOk(it))continue;const s=st(it);inCat(it,'All')&&add('All');add(it.cls);s==='outdated'&&add('Outdated');s==='notfound'&&add('Not found');isOff(it)&&add('Disabled');!s&&add('Local only');isFav(it)&&add('Favorites');lib==='Checkpoint'&&add('k:'+kindOf(it));for(const k of cc)inCatRaw(it,k)&&add(k)}
+  const noF=!$('fd').value;for(const it of items){if(!kOk(it)||noF&&isFH(it))continue;const s=st(it);inCat(it,'All')&&add('All');add(it.cls);s==='outdated'&&add('Outdated');s==='notfound'&&add('Not found');isOff(it)&&add('Disabled');!s&&add('Local only');isFav(it)&&add('Favorites');lib==='Checkpoint'&&add('k:'+kindOf(it));for(const k of cc)inCatRaw(it,k)&&add(k)}
   return c}
 const catLabel=k=>k.startsWith('c:')?k.slice(2):k.startsWith('k:')?KLBL[k.slice(2)]||k.slice(2):k;
-function folders(){const s=[...new Set(items.map(folderOf))].sort(),v=$('fd').value;$('fd').innerHTML='<option value="">All folders</option>'+s.map(x=>`<option>${esc(x)}</option>`).join('');$('fd').value=s.includes(v)?v:''}
+/* The most specific rule wins: hiding a folder hides its subfolders, unless a subfolder was explicitly shown again (shownFolders). */
+const fHid=f=>{let best='',v=false;for(const h of hiddenFolders)if((f===h||f.startsWith(h+'/'))&&h.length>=best.length){best=h;v=true}for(const h of shownFolders)if((f===h||f.startsWith(h+'/'))&&h.length>best.length){best=h;v=false}return v};
+const isFH=it=>fHid(folderOf(it));
+function folders(){const cnt=new Map();for(const it of items){const p=folderOf(it).split('/');for(let k=1;k<=p.length;k++){const x=p.slice(0,k).join('/');cnt.set(x,(cnt.get(x)||0)+1)}}
+  const cmpP=(x,y)=>{const a=x.split('/'),b=y.split('/');for(let i=0;i<Math.min(a.length,b.length);i++){const c=a[i].localeCompare(b[i]);if(c)return c}return a.length-b.length};
+  const s=[...cnt.keys()].sort(cmpP),v=$('fd').value,vis=s.filter(x=>!fHid(x)),hid=s.filter(fHid);
+  const o=(x,flat)=>{const p=x.split('/'),n=cnt.get(x);return`<option value="${esc(x)}">${flat?esc(x):'\u2003'.repeat(p.length-1)+(p.length>1?'↳ ':'')+esc(p[p.length-1])} (${n})</option>`};
+  $('fd').innerHTML='<option value="">All folders</option>'+vis.map(x=>o(x)).join('')+(hid.length?'<optgroup label="🙈 Hidden folders">'+hid.map(x=>o(x,1)).join('')+'</optgroup>':'');$('fd').value=s.includes(v)?v:'';fdUi()}
+function fdUi(){const b=$('fdh');if(!b)return;const f=$('fd').value,h=!!f&&fHid(f);$('fd').title=f?f:'Folders up to 5 levels deep. Picking a folder shows the models of its subfolders too.';const g=$('fdg');if(g){g.disabled=!f;g.title=f?'Open "'+f+'" in the file manager (localhost only)':'Pick a folder first. Opens the selected folder in the file manager (localhost only).'}b.disabled=!f;b.textContent=h?'🙈 Show folder':'👁️ Hide folder';
+  b.title=!f?'Pick a folder first. Hidden folders (and their subfolders) disappear from All folders and from the category counts, but you can still open them from the folder list. A subfolder of a hidden folder can be shown again on its own.':h?'Show this folder again in All folders'+(hiddenFolders.has(f)?'':' (only this folder and its subfolders; the parent stays hidden)'):'Hide this folder (and its subfolders) from All folders'}
+function toggleFolderHide(){const f=$('fd').value;if(!f)return;
+  if(fHid(f)){hiddenFolders.delete(f);if(fHid(f))shownFolders.add(f)}      /* still hidden by a parent: add an exception for this folder */
+  else{shownFolders.delete(f);hiddenFolders.add(f);$('fd').value=''}
+  savePrefs();page=1;folders();render()}
+/* grouping of the grid: sections by base model or by folder */
+const gKey=it=>grp==='base'?it.cls:grp==='folder'?folderOf(it):'';
+const gCmp=(a,b)=>{if(!grp)return 0;const x=gKey(a),y=gKey(b);if(grp==='base'&&(x==='Other')!==(y==='Other'))return x==='Other'?1:-1;return x.localeCompare(y)};
+function setGroup(v){grp=v;try{localStorage.setItem('modelEvalGroup',v)}catch{}page=1;render()}
+try{grp=localStorage.getItem('modelEvalGroup')||'';if(!['base','folder'].includes(grp))grp=''}catch{}
+$('gp').value=grp;
 function libBar(){const n={LoRA:0,Checkpoint:0};for(const it of items)n[libOf(it)]++;
   document.querySelectorAll('#lib button').forEach(b=>{b.classList.toggle('on',b.dataset.lib===lib);b.querySelector('i').textContent=n[b.dataset.lib]})}
 function setLib(l){if(l===lib)return;lib=l;try{localStorage.setItem('modelEvalLib',l)}catch{}cat='All';page=1;$('grid').scrollTop=0;render()}
@@ -362,7 +401,8 @@ $('cats').onclick=e=>{const h=e.target.closest('[data-hide]');
   const d=e.target.closest('.cat');if(d){cat=d.dataset.k;page=1;render()}};
 function filtered(){const q=$('q').value.toLowerCase().trim(),f=$('fd').value,
   cmp={name:(a,b)=>a.name.localeCompare(b.name),size:(a,b)=>a.file.size-b.file.size,date:(a,b)=>a.file.lastModified-b.file.lastModified,base:(a,b)=>a.cls.localeCompare(b.cls)||a.name.localeCompare(b.name)}[$('so').value],
-  a=items.filter(it=>kOk(it)&&inCat(it,cat)&&(!q||it.name.toLowerCase().includes(q))&&(!f||folderOf(it)===f)).sort(cmp);return asc?a:a.reverse()}
+  a=items.filter(it=>kOk(it)&&inCat(it,cat)&&(!q||it.name.toLowerCase().includes(q))&&(f?inF(it,f):!isFH(it))).sort((x,y)=>gCmp(x,y)||(asc?1:-1)*cmp(x,y));
+  gcnt=new Map();if(grp)for(const it of a){const k=gKey(it);gcnt.set(k,(gcnt.get(k)||0)+1)}return a}
 function pager(){const t=all.length,n=Math.max(1,Math.ceil(t/per));$('pager').style.display=t>per?'flex':'none';if(t<=per){page=1;return}
   page=Math.min(n,Math.max(1,page));$('pginfo').textContent=`Page ${page} of ${n} · ${t} items`;$('pgsize').textContent=per+' / page';$('pgprev').disabled=page<=1;$('pgnext').disabled=page>=n}
 const changePage=d=>{page+=d;$('grid').scrollTop=0;render()};
@@ -375,21 +415,22 @@ try{dyn=localStorage.getItem('loraEvalDynamic')!=='0'}catch{}
 $('dyn').checked=dyn;
 const flTxt=s=>{const n=items.filter(i=>isBig(kindOf(i))).length;return`${items.length} model${items.length===1?'':'s'}${n?` (${items.length-n} LoRA/other · ${n} checkpoint/diffusion)`:''}${roots.length?' · '+roots.map(r=>r.name).join(' · '):''} · showing ${all.length?`${s+1}–${s+view.length} / ${all.length}`:0} · ${cacheLabel()}`};
 function win(){const n=Math.max(1,Math.ceil(all.length/per)),lo=dyn?Math.max(1,page-1):page,hi=dyn?Math.min(n,page+1):page;return[(lo-1)*per,Math.min(all.length,hi*per)]}
-function cardsHtml(a,b){let h='';for(let i=a;i<b;i++)h+=card(all[i],i);return h}
+const ghHtml=(i,cont)=>{const k=gKey(all[i]);return`<div class="gh" data-gh="${i}"><span>${esc(k)}${cont?' (cont.)':''}</span><i>${gcnt.get(k)||0} model${gcnt.get(k)===1?'':'s'}</i></div>`};
+function cardsHtml(a,b,first){let h='';for(let i=a;i<b;i++){if(grp&&all[i]){const bd=i===0||gKey(all[i])!==gKey(all[i-1]);if(bd||first&&i===a)h+=ghHtml(i,!bd)}h+=card(all[i],i)}return h}
 const blkRoot=()=>{const g=$('grid');window.ThumbLoader&&ThumbLoader.blocks&&ThumbLoader.blocks(g,{size:()=>per});return g};   /* preview blocks: 1 block = 1 page of the page-size button */
 function cardNodes(a,b){const t=document.createElement('div');t.innerHTML=cardsHtml(a,b);TLscan(t,{root:blkRoot()});return[...t.children]}
-function render(){all=filtered();pager();const s=(page-1)*per;view=all.slice(s,s+per);renderCats();
+function render(){all=filtered();fdUi();pager();const s=(page-1)*per;view=all.slice(s,s+per);renderCats();
   const[a,b]=win();wS=a;wE=b;const g=$('grid');
   g.innerHTML=view.length?'':empty();g.scrollTop=0;
-  if(view.length){const t=document.createElement('div');t.innerHTML=cardsHtml(a,b);g.append(...t.children);
+  if(view.length){const t=document.createElement('div');t.innerHTML=cardsHtml(a,b,1);g.append(...t.children);
     TLscan(g,{root:blkRoot()});
     const tgt=focusIdx>=0?focusIdx:s;                         // back from the detail: show the opened card; otherwise start of the page
     const c=tgt>a||focusIdx>=0?g.querySelector(`.card[data-i="${tgt}"]`):null;
-    if(c){focusIdx>=0?c.scrollIntoView({block:'center'}):g.scrollTop+=c.getBoundingClientRect().top-g.getBoundingClientRect().top}}
+    if(c){if(focusIdx>=0)c.scrollIntoView({block:'center'});else{const h=c.previousElementSibling,t=h&&h.classList.contains('gh')?h:c;g.scrollTop+=t.getBoundingClientRect().top-g.getBoundingClientRect().top}}}
   focusIdx=-1;
   $('fl').textContent=flTxt(s);window.ccAfter&&ccAfter()}
 function firstCard(g){const top=g.getBoundingClientRect().top+1;for(const c of g.children){if(c.classList.contains('card')&&c.getBoundingClientRect().bottom>top)return c}return null}
-function dropCards(from,to){$('grid').querySelectorAll('.card').forEach(c=>{const i=+c.dataset.i;if(i>=from&&i<to){c.remove()}})}
+function dropCards(from,to){$('grid').querySelectorAll('.card,.gh').forEach(c=>{const i=+(c.dataset.i??c.dataset.gh);if(i>=from&&i<to){c.remove()}})}
 function dynStep(){dynRAF=null;const g=$('grid');
   if(!dyn||g.style.display==='none'||!all.length||all.length<=per||!g.clientHeight)return;
   const vh=g.clientHeight,total=all.length,anc=firstCard(g);if(!anc)return;const aI=+anc.dataset.i;
@@ -488,9 +529,10 @@ async function locateRoot(root,cands){const marker='_tm_locate_'+Date.now().toSt
   try{const w=await(await root.handle.getFileHandle(marker,{create:true})).createWritable();await w.write('Model Evaluate: temporary file used to find this folder on disk. Safe to delete.');await w.close()}catch{return null}
   try{const r=await post('/api/locate_folder',{name:root.name,marker,candidates:cands||[]});return r.ok?r.data.path:null}catch{return null}
   finally{try{await root.handle.removeEntry(marker)}catch{}}}
-async function goTo(it){if(!it)return;if(!isLocal){alert('📂 Go to needs the local server (localhost).');return}
-  const root=it.root;if(!root.handle){alert('Files added one by one have no folder to open.');return}
-  const open=p=>post('/api/open_folder',{root:p,folder:it.rel||'',name:it.name}).then(r=>r.ok);
+const goTo=it=>it&&goToPath(it.root,it.rel||'',it.name);
+async function goToPath(root,rel,name){if(!isLocal){alert('📂 Go to needs the local server (localhost).');return}
+  if(!root.handle){alert('Files added one by one have no folder to open.');return}
+  const open=p=>post('/api/open_folder',{root:p,folder:rel||'',name:name||''}).then(r=>r.ok);
   try{let path=(await getPaths())[root.name];if(path&&await open(path))return;if(path)await setPath(root.name,null);
     note('Looking for "'+root.name+'" on disk (first time only)…');path=await locateRoot(root,[]);
     if(!path){const t=prompt('Paste the full path of the folder "'+root.name+'" (for example F:\\Models\\'+root.name+').\nIt is asked only once and remembered.','');if(!t)return;
@@ -543,10 +585,20 @@ document.addEventListener('mousemove',e=>{if(!pan)return;tx=e.clientX-pan[0];ty=
 document.addEventListener('mouseup',()=>pan=null);
 document.addEventListener('keydown',e=>{if(cur<0||/INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName))return;
   if(e.key==='ArrowRight')step(1);else if(e.key==='ArrowLeft')step(-1);else if(e.key==='Escape')closeDetail()});
-$('help-btn').onclick=e=>{e.stopPropagation();$('help-pop').classList.toggle('open')};
+$('help-btn').onclick=e=>{e.stopPropagation();$('gear-pop').classList.remove('open');$('help-pop').classList.toggle('open')};
 document.addEventListener('click',e=>$('help-pop').contains(e.target)||$('help-pop').classList.remove('open'));
 
 $('arc').onchange=ev=>{autoRC=ev.target.checked;idbOp('kv',s=>s.put(autoRC,'autoRecheck'),1).catch(()=>{})};
+
+/* ---------- Settings (gear) ---------- */
+async function renderGear(){const P=await getPaths(),n=r=>{let l=0,c=0;for(const it of items)if(it.root===r)libOf(it)==='LoRA'?l++:c++;return l+' LoRA · '+c+' checkpoint'+(c===1?'':'s')};
+  $('gl').innerHTML=roots.length?roots.map((r,i)=>`<div class="gr"><div><b title="${esc(r.name)}">${esc(r.name)}</b><small title="${esc(P[r.name]||'')}">${esc(P[r.name]||(isLocal?'path not located yet (found when you use Go to)':'path needs localhost'))}</small><small>${n(r)}</small></div><button data-gor="${i}" ${r.handle?'':'disabled'}>📂 Go to</button></div>`).join(''):'<div class="gr"><small>No library folder yet. Use + Add folder.</small></div>';
+  const f=$('fd').value;$('gsel').disabled=!f;$('gsel').title=f?'Open "'+f+'" in the file manager (localhost only)':'Pick a folder in the folder list first'}
+function goSel(){const f=$('fd').value;if(!f)return;const p=f.split('/'),r=roots.find(x=>x.name===p[0]);r?goToPath(r,p.slice(1).join('/'),''):alert('That folder is not loaded.')}
+$('gl').onclick=e=>{const b=e.target.closest('[data-gor]');b&&goToPath(roots[+b.dataset.gor],'','')};
+$('gear-btn').onclick=e=>{e.stopPropagation();$('help-pop').classList.remove('open');const o=$('gear-pop').classList.toggle('open');o&&renderGear()};
+document.addEventListener('click',e=>$('gear-pop').contains(e.target)||e.target.closest('#gear-btn')||$('gear-pop').classList.remove('open'));
+$('fd').addEventListener('change',()=>$('gear-pop').classList.contains('open')&&renderGear());
 
 /* ---------- Init ---------- */
 async function init(){await loadCache();const stored=await idbAll(),need=[];roots=roots.filter(r=>!r.handle);

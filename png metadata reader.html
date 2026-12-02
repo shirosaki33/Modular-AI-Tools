@@ -192,6 +192,30 @@ body{background:var(--m-bg)!important;color:var(--m-tx);font-family:'Inter',syst
 #loraList{gap:0!important}
 #loraList .lora-item{display:flex!important;align-items:center!important;justify-content:space-between!important}
 #loraList .lora-item>span:not(.lora-w){display:block!important;width:auto!important;flex:1 1 auto;min-width:0}
+
+/* --- Load history bar --- */
+.page-row{display:flex;gap:14px;align-items:stretch}
+.page-main{flex:1;min-width:0}
+.page-main #tools-bar-wrap{max-width:none;margin:16px 0 0;padding:0;width:100%}
+.container{padding-bottom:24px!important}
+.grid{grid-template-columns:300px minmax(0,1fr)!important}
+.history-bar{align-self:stretch;flex:0 0 64px;display:flex;flex-direction:column;align-items:center;gap:6px;width:64px;contain:size;background:#1b1b1b;border:1px solid #2a2a2a;border-radius:14px;padding:8px 6px;box-sizing:border-box}
+.history-bar .hist-head{display:flex;flex-direction:column;align-items:center;gap:4px;width:100%;font-size:10px;color:#777;letter-spacing:.04em;text-transform:uppercase}
+.history-bar .hist-clear{background:none;border:1px solid #333;color:#888;border-radius:6px;font-size:10px;padding:1px 6px;cursor:pointer}
+.history-bar .hist-clear:hover{color:#ff6b6b;border-color:#ff6b6b}
+#historyList{flex:1;min-height:0;display:flex;flex-direction:column;gap:6px;overflow-y:auto;overflow-x:hidden;width:100%;align-items:center;scrollbar-width:thin;scrollbar-color:#333 transparent}
+.hist-empty{font-size:10px;color:#555;text-align:center;padding:4px 0}
+.hist-item{position:relative;width:48px;height:48px;flex:0 0 48px;border-radius:8px;border:2px solid #2a2a2a;background:#0f0f0f;padding:0;cursor:pointer;overflow:hidden;display:flex;align-items:center;justify-content:center;color:#888;font-size:20px;transition:border-color .12s,transform .12s}
+.hist-item:hover{border-color:#00ff99;transform:scale(1.05)}
+.hist-item.active{border-color:#00ff99;box-shadow:0 0 0 1px #00ff9955}
+.hist-item img{width:100%;height:100%;object-fit:cover;display:block}
+@media(max-width:900px){
+  .grid{grid-template-columns:1fr!important}
+  .page-row{flex-direction:column}
+  .history-bar{contain:none;flex:none;width:auto;height:auto;flex-direction:row;align-items:center;overflow-x:auto}
+  .history-bar .hist-head{flex-direction:row;width:auto}
+  #historyList{flex-direction:row;overflow-x:auto;overflow-y:hidden;width:auto}
+}
 </style>
 </head>
 <body>
@@ -203,6 +227,12 @@ body{background:var(--m-bg)!important;color:var(--m-tx);font-family:'Inter',syst
 </div>
 
 <div class="container">
+  <div class="page-row">
+    <div class="history-bar" id="historyBar" aria-label="Load history">
+        <div class="hist-head"><span title="Previously loaded files">🕘 History</span><button class="hist-clear" id="histClear" title="Clear history">Clear</button></div>
+        <div id="historyList"></div>
+    </div>
+  <div class="page-main">
     <div class="dropzone" id="dropzone">Choose a file or drag it here (.png, .jpg, .webp, .webm, .mp4, .txt, .json)</div>
     <input type="file" id="fileInput" accept=".png,.jpg,.jpeg,.webp,.webm,.mp4,.txt,.json">
 
@@ -258,8 +288,6 @@ body{background:var(--m-bg)!important;color:var(--m-tx);font-family:'Inter',syst
             </div>
         </div>
     </div>
-</div>
-
 <div id="tools-bar-wrap">
     <div id="tools-bar">
         <div id="tools-bar-header" onclick="toggleToolsBar()">
@@ -274,6 +302,9 @@ body{background:var(--m-bg)!important;color:var(--m-tx);font-family:'Inter',syst
             </div>
         </div>
     </div>
+</div>
+  </div>
+  </div>
 </div>
 
 <div class="footerbar" style="margin-top:-10px;">
@@ -809,10 +840,14 @@ function extrairTextoDeBytes(buf) {
     return candidates;
 }
 
-async function loadFile(file) {
+async function loadFile(file, opts) {
     const isImage = file.name.match(/\.(png|jpg|jpeg|webp)$/i);
     const isVideo = !!file.name.match(/\.(webm|mp4)$/i);
     if (!isImage && !isVideo && !file.name.match(/\.(txt|json)$/i)) return showAlert("Unsupported file. Please use PNG, JPG, WEBP, WEBM, MP4, TXT or JSON.", "red");
+
+    // History bar: remember every file that loads, and highlight the active one.
+    if (!(opts && opts.fromHistory)) { try { window.histAdd && window.histAdd(file); } catch (e) { console.warn("History add skipped:", e); } }
+    try { window.histMark && window.histMark(file); } catch (e) {}
 
     // Libera a URL da imagem anterior (antes cada arquivo aberto ficava na memória).
     if (preview.src && preview.src.startsWith('blob:')) URL.revokeObjectURL(preview.src);
@@ -922,6 +957,51 @@ async function loadFile(file) {
     // Notifica os scripts de ferramentas que o carregamento terminou
     if (window.onMetadataLoaded) window.onMetadataLoaded();
 }
+</script>
+
+<script id="load-history">
+(function(){
+  const MAX = 40;
+  const items = []; // newest first: { key, file, thumb }
+  const list = document.getElementById('historyList');
+  const clearBtn = document.getElementById('histClear');
+  const keyOf = f => f.name + '|' + f.size + '|' + f.lastModified;
+  let activeKey = null;
+
+  function makeItem(it){
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'hist-item'; b.dataset.key = it.key;
+    b.title = it.file.name + '  (' + Math.round(it.file.size/1024) + ' KB)';
+    if (it.thumb) { const im = document.createElement('img'); im.src = it.thumb; im.alt = ''; b.appendChild(im); }
+    else b.textContent = /\.(webm|mp4)$/i.test(it.file.name) ? '🎞' : '📄';
+    if (it.key === activeKey) b.classList.add('active');
+    b.onclick = () => { if (typeof loadFile === 'function') loadFile(it.file, { fromHistory: true }); };
+    return b;
+  }
+  function render(){
+    list.innerHTML = '';
+    if (!items.length) { const e = document.createElement('div'); e.className = 'hist-empty'; e.textContent = 'Empty'; list.appendChild(e); return; }
+    items.forEach(it => list.appendChild(makeItem(it)));
+  }
+  window.histAdd = function(file){
+    const key = keyOf(file);
+    activeKey = key;
+    const old = items.findIndex(x => x.key === key);
+    if (old >= 0) { const [it] = items.splice(old, 1); items.unshift(it); }
+    else {
+      const thumb = /\.(png|jpe?g|webp)$/i.test(file.name) ? URL.createObjectURL(file) : null;
+      items.unshift({ key, file, thumb });
+      while (items.length > MAX) { const r = items.pop(); if (r.thumb) URL.revokeObjectURL(r.thumb); }
+    }
+    render();
+  };
+  window.histMark = function(file){
+    activeKey = keyOf(file);
+    list.querySelectorAll('.hist-item').forEach(b => b.classList.toggle('active', b.dataset.key === activeKey));
+  };
+  clearBtn.onclick = () => { items.forEach(it => { if (it.thumb) URL.revokeObjectURL(it.thumb); }); items.length = 0; render(); };
+  render();
+})();
 </script>
 
 <script id="modern-lora-chips">

@@ -289,6 +289,28 @@ body{background:var(--m-bg)!important;color:var(--m-tx);font-family:'Inter',syst
 .detect-popout-head h3{color:var(--m-ac)!important}
 .detect-filter-btn.active{background:var(--m-acbg)!important;border-color:var(--m-acbr)!important;color:var(--m-ac)!important}
 @media(max-width:900px){.main-grid{grid-template-columns:1fr!important}}
+
+/* --- Load history bar --- */
+.page-row{display:flex;gap:14px;align-items:stretch}
+.page-main{flex:1;min-width:0}
+.page-main #tools-bar-wrap{max-width:none;margin:16px 0 0;padding:0;width:100%}
+.history-bar{align-self:stretch;flex:0 0 64px;contain:size;display:flex;flex-direction:column;align-items:center;gap:6px;width:64px;background:#1b1b1b;border:1px solid #2a2a2a;border-radius:14px;padding:8px 6px;box-sizing:border-box}
+.history-bar .hist-head{display:flex;flex-direction:column;align-items:center;gap:4px;width:100%;font-size:10px;color:#777;letter-spacing:.04em;text-transform:uppercase}
+.history-bar .hist-clear{background:none;border:1px solid #333;color:#888;border-radius:6px;font-size:10px;padding:1px 6px;cursor:pointer}
+.history-bar .hist-clear:hover{color:#ff6b6b;border-color:#ff6b6b}
+#historyList{flex:1;min-height:0;display:flex;flex-direction:column;gap:6px;overflow-y:auto;overflow-x:hidden;width:100%;align-items:center;scrollbar-width:thin;scrollbar-color:#333 transparent}
+.hist-empty{font-size:10px;color:#555;text-align:center;padding:4px 0}
+.hist-item{position:relative;width:48px;height:48px;flex:0 0 48px;border-radius:8px;border:2px solid #2a2a2a;background:#0f0f0f;padding:0;cursor:pointer;overflow:hidden;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;color:#888;font-size:16px;line-height:1;transition:border-color .12s,transform .12s}
+.hist-item:hover{border-color:#00ff99;transform:scale(1.05)}
+.hist-item.active{border-color:#00ff99;box-shadow:0 0 0 1px #00ff9955}
+.hist-item img{width:100%;height:100%;object-fit:cover;display:block}
+.hist-item .hist-name{font-size:8px;color:#9a9a9a;max-width:44px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+@media(max-width:900px){
+  .page-row{flex-direction:column}
+  .history-bar{contain:none;flex:none;width:auto;height:auto;flex-direction:row;align-items:center;overflow-x:auto}
+  .history-bar .hist-head{flex-direction:row;width:auto}
+  #historyList{flex-direction:row;overflow-x:auto;overflow-y:hidden;width:auto}
+}
 </style>
 </head>
 <body>
@@ -302,6 +324,12 @@ body{background:var(--m-bg)!important;color:var(--m-tx);font-family:'Inter',syst
 </div>
 
 <div class="container">
+  <div class="page-row">
+    <div class="history-bar" id="historyBar" aria-label="Load history">
+      <div class="hist-head"><span title="Previously loaded files">🕘 History</span><button class="hist-clear" id="histClear" title="Clear history">Clear</button></div>
+      <div id="historyList"></div>
+    </div>
+  <div class="page-main">
 
 	<div class="dropzone" id="dropzone">
 		<div id="dropzoneLabel" style="font-size:17px;font-weight:500;">Choose a safetensors file or drag it here</div>
@@ -486,6 +514,8 @@ body{background:var(--m-bg)!important;color:var(--m-tx);font-family:'Inter',syst
 			</div>
 		</div>
 	</div>
+  </div>
+  </div>
 
 	<div id="otAlertBar">⛔ No internet access — Online Tools require a connection ⛔</div>
 
@@ -616,7 +646,9 @@ async function retryConnection() {
 	} else { setStatus('', ''); }
 }
 
-async function processFile(file) {
+async function processFile(file, opts) {
+	// History bar: remember every loaded file and highlight the active one.
+	try { if (!(opts && opts.fromHistory) && window.histAdd) window.histAdd(file); if (window.histMark) window.histMark(file); } catch (e) { console.warn('History skipped:', e); }
 	const loadId = ++currentLoadId;
 	resetUI();
 	currentLoadId = loadId;
@@ -1010,6 +1042,58 @@ window.currentMetaLocal = () => currentMeta;
 // Popout de detecção de tags Danbooru (DANBOORU_CAT, openDetectPopout,
 // extractTagsFromMeta, renderDetectPopout, closeDetectPopout) vive em
 // tools/lora/lora_ui.js (precisa carregar antes de tools/shared/danbooru.js).
+</script>
+
+<script id="load-history">
+(function(){
+  const MAX = 40;
+  const items = []; // newest first: { key, file, thumb }
+  const list = document.getElementById('historyList');
+  const clearBtn = document.getElementById('histClear');
+  const keyOf = f => f.name + '|' + f.size + '|' + f.lastModified;
+  let activeKey = null;
+  const short = n => n.replace(/\.safetensors$/i, '');
+
+  function makeItem(it){
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'hist-item'; b.dataset.key = it.key;
+    b.title = it.file.name + '  (' + (it.file.size/1048576).toFixed(1) + ' MB)';
+    if (it.thumb) { const im = document.createElement('img'); im.src = it.thumb; im.alt = ''; b.appendChild(im); }
+    else {
+      const ic = document.createElement('span'); ic.textContent = '📦';
+      const nm = document.createElement('span'); nm.className = 'hist-name'; nm.textContent = short(it.file.name);
+      b.appendChild(ic); b.appendChild(nm);
+    }
+    if (it.key === activeKey) b.classList.add('active');
+    b.onclick = () => { if (typeof processFile === 'function') processFile(it.file, { fromHistory: true }); };
+    return b;
+  }
+  function render(){
+    list.innerHTML = '';
+    if (!items.length) { const e = document.createElement('div'); e.className = 'hist-empty'; e.textContent = 'Empty'; list.appendChild(e); return; }
+    items.forEach(it => list.appendChild(makeItem(it)));
+  }
+  window.histAdd = function(file){
+    const key = keyOf(file); activeKey = key;
+    const old = items.findIndex(x => x.key === key);
+    if (old >= 0) { const [it] = items.splice(old, 1); items.unshift(it); }
+    else { items.unshift({ key, file, thumb: null }); while (items.length > MAX) items.pop(); }
+    render();
+  };
+  window.histMark = function(file){
+    activeKey = keyOf(file);
+    list.querySelectorAll('.hist-item').forEach(b => b.classList.toggle('active', b.dataset.key === activeKey));
+  };
+  // When the Civitai preview of the active model shows up, use it as that entry's thumbnail.
+  const mi = document.getElementById('modelImage');
+  if (mi) new MutationObserver(() => {
+    const it = items.find(x => x.key === activeKey);
+    const src = mi.getAttribute('src');
+    if (it && src && /^https?:/i.test(src) && it.thumb !== src) { it.thumb = src; render(); }
+  }).observe(mi, { attributes: true, attributeFilter: ['src'] });
+  clearBtn.onclick = () => { items.length = 0; render(); };
+  render();
+})();
 </script>
 
 <script src="tools/lora/lora_meta_reader.js?v=8"></script>
