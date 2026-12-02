@@ -524,7 +524,12 @@ async function findModelsRecursively(dirHandle, path = '') {
                 dirHandle: dirHandle
             });
         } else if (entry.kind === 'directory') {
-            await findModelsRecursively(entry, path + entry.name + '/');
+            // A subfolder removed or locked mid-scan must not abort the whole list
+            try {
+                await findModelsRecursively(entry, path + entry.name + '/');
+            } catch (e) {
+                console.warn('[Batch Tagger] Skipped unreadable subfolder:', path + entry.name, e.name);
+            }
         }
     }
 }
@@ -536,7 +541,7 @@ function rebuildTaggerModelList() {
     const prev = (select && select.value !== '' && availableModelsObjects[select.value])
         ? availableModelsObjects[select.value].displayName : '';
     availableModelsObjects = [...serverTaggers, ...folderTaggers];
-    if (select && availableModelsObjects.length > 0) {
+    if (select) {
         select.innerHTML = '<option value="">-- Select Tagger Model --</option>';
         availableModelsObjects.forEach((m, index) => {
             const opt = document.createElement('option');
@@ -592,7 +597,19 @@ async function scanTaggersFolder() {
         await findModelsRecursively(taggersDirHandle, '');
         rebuildTaggerModelList();
         if (folderTaggers.length > 0 && window.showAlert) window.showAlert("Tagger models loaded successfully.", "success");
-    } catch (e) { console.error(e); }
+    } catch (e) {
+        if (e.name !== 'NotFoundError') { console.error(e); return; }
+        // The saved folder was moved, renamed, deleted or its drive is offline.
+        // Keep the stored handle (the drive may come back); the button opens the picker.
+        const name = taggersDirHandle.name;
+        taggersDirHandle = null;
+        folderTaggers = [];
+        rebuildTaggerModelList();
+        const btn = document.getElementById('btn-set-taggers');
+        if (btn) btn.textContent = '📁 Set Directory';
+        console.warn(`[Batch Tagger] Saved taggers folder "${name}" was not found.`);
+        if (window.showAlert) window.showAlert(`Taggers folder "${name}" not found. Use Set Directory to choose it again.`, "warn");
+    }
 }
 
 /* CSV next to the model, same lookup order as the Prompt Helper:
