@@ -544,8 +544,72 @@ function _resetCurrentFiles() {
     if (strip) strip.innerHTML = '';
 }
 
+/* ---------------------------------------------------------------
+   PER-FOLDER SCROLL POSITION
+   Each folder (root / subfolder / inner folder) remembers where you were in the grid
+   (first visible image + offset). Switching to another folder and coming back — or
+   refreshing — returns to that spot instead of jumping to the top. Kept in localStorage.
+   --------------------------------------------------------------- */
+const GH_POS_STORE = 'gh_folder_scroll_pos_v1';
+let ghPosKey = null;          // key of the folder currently shown (null while loading = nothing is saved)
+let ghPosTimer = null;
+let ghPosMap = null;
+
+function ghPosLoad() {
+    if (ghPosMap) return ghPosMap;
+    try { ghPosMap = JSON.parse(localStorage.getItem(GH_POS_STORE) || '{}') || {}; } catch (e) { ghPosMap = {}; }
+    return ghPosMap;
+}
+function ghPosPersist() {
+    try {
+        const keys = Object.keys(ghPosMap || {});
+        if (keys.length > 300) keys.slice(0, keys.length - 300).forEach(k => delete ghPosMap[k]);   // oldest entries go first
+        localStorage.setItem(GH_POS_STORE, JSON.stringify(ghPosMap));
+    } catch (e) {}
+}
+function ghCurrentFolderKey() {
+    const s1 = document.getElementById('sub-dir-1'), s2 = document.getElementById('sub-dir-2');
+    return [rootHandle ? rootHandle.name : '', s1 && s1.style.display !== 'none' ? s1.value : '', s2 && s2.style.display !== 'none' ? s2.value : ''].join('|');
+}
+function ghSavePos() {
+    if (!ghPosKey) return;
+    const grid = document.getElementById('grid-view');
+    if (!grid || grid.style.display === 'none') return;      // detail view open: keep the last saved spot
+    const a = ghFirstVisibleCard(grid);
+    const map = ghPosLoad();
+    if (!a || grid.scrollTop < 2) { delete map[ghPosKey]; }   // at the very top: nothing to restore
+    else {
+        const nameEl = ghList[Number(a.dataset.i)];
+        if (!nameEl) return;
+        delete map[ghPosKey];                                  // re-insert so the most recently used folders stay last
+        map[ghPosKey] = { name: nameEl.name, off: Math.round(grid.getBoundingClientRect().top - a.getBoundingClientRect().top) };
+    }
+    ghPosPersist();
+}
+function ghBeginLoad() { ghSavePos(); ghPosKey = null; }      // called first thing when a folder starts loading
+function ghRestorePos() {
+    const key = ghCurrentFolderKey();
+    const saved = ghPosLoad()[key];
+    const grid = document.getElementById('grid-view');
+    if (saved && grid && ghList.length) {
+        const idx = ghList.findIndex(f => f.name === saved.name);
+        if (idx >= 0) {
+            currentPage = Math.floor(idx / itemsPerPage) + 1;
+            renderGrid();
+            const card = grid.querySelector('.grid-item-wrapper[data-i="' + idx + '"]');
+            if (card) grid.scrollTop += card.getBoundingClientRect().top - grid.getBoundingClientRect().top + (saved.off || 0);
+        }
+    }
+    ghPosKey = key;
+}
+document.addEventListener('DOMContentLoaded', () => {
+    const g = document.getElementById('grid-view');
+    if (g) g.addEventListener('scroll', () => { clearTimeout(ghPosTimer); ghPosTimer = setTimeout(ghSavePos, 150); }, { passive: true });
+});
+
 // --- LOAD LEVEL 1 (ROOT) ---
 async function loadGallery(dirHandle) {
+    ghBeginLoad();
     currentPage = 1;
     rootHandle = dirHandle; 
     currentHandle = dirHandle; 
@@ -601,11 +665,12 @@ async function loadGallery(dirHandle) {
     if (typeof syncAllMergeFileNames === 'function') await syncAllMergeFileNames();   // old merges get the shared names too
     if (typeof autoRenameNewFiles === 'function') await autoRenameNewFiles(currentHandle);
     if (typeof updateViewCountButtonsVisibility === 'function') updateViewCountButtonsVisibility();
-    renderGrid(); backToGrid();
+    renderGrid(); backToGrid(); ghRestorePos();
 }
 
 // --- LOAD LEVEL 2 (IMMEDIATE SUBFOLDERS) ---
 window.loadSubDir1 = async function() {
+    ghBeginLoad();
     currentPage = 1;
     const val = document.getElementById('sub-dir-1').value;
     const sel2 = document.getElementById('sub-dir-2');
@@ -640,12 +705,13 @@ window.loadSubDir1 = async function() {
     if (typeof syncAllMergeFileNames === 'function') await syncAllMergeFileNames();   // old merges get the shared names too
     if (typeof autoRenameNewFiles === 'function') await autoRenameNewFiles(currentHandle);
     if (typeof updateViewCountButtonsVisibility === 'function') updateViewCountButtonsVisibility();
-    renderGrid(); backToGrid();
+    renderGrid(); backToGrid(); ghRestorePos();
     showAlert(null); 
 };
 
 // --- LOAD LEVEL 3 (RECURSION INTO THE SELECTED FOLDER) ---
 window.loadSubDir2 = async function() {
+    ghBeginLoad();
     currentPage = 1;
     const val = document.getElementById('sub-dir-2').value;
 
@@ -683,7 +749,7 @@ window.loadSubDir2 = async function() {
     if (typeof syncAllMergeFileNames === 'function') await syncAllMergeFileNames();   // old merges get the shared names too
     if (typeof autoRenameNewFiles === 'function') await autoRenameNewFiles(currentHandle);
     if (typeof updateViewCountButtonsVisibility === 'function') updateViewCountButtonsVisibility();
-    renderGrid(); backToGrid();
+    renderGrid(); backToGrid(); ghRestorePos();
     showAlert(null);
 };
 
