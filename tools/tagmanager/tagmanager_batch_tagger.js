@@ -358,6 +358,18 @@ async function saveTaggersHandle(h) {
     } catch (e) {}
 }
 
+async function forgetTaggersHandle() {
+    try {
+        const db = await initTaggerDB();
+        return new Promise(r => {
+            const tx = db.transaction('handles', 'readwrite');
+            tx.objectStore('handles').delete('taggers_dir');
+            tx.oncomplete = r;
+            tx.onerror = r;
+        });
+    } catch (e) {}
+}
+
 async function getTaggersHandle() {
     try {
         const db = await initTaggerDB();
@@ -600,15 +612,16 @@ async function scanTaggersFolder() {
     } catch (e) {
         if (e.name !== 'NotFoundError') { console.error(e); return; }
         // The saved folder was moved, renamed, deleted or its drive is offline.
-        // Keep the stored handle (the drive may come back); the button opens the picker.
+        // Forget the stored handle so the warning shows only once; Set Directory adds a new one.
         const name = taggersDirHandle.name;
         taggersDirHandle = null;
         folderTaggers = [];
+        await forgetTaggersHandle();
         rebuildTaggerModelList();
         const btn = document.getElementById('btn-set-taggers');
         if (btn) btn.textContent = '📁 Set Directory';
         console.warn(`[Batch Tagger] Saved taggers folder "${name}" was not found.`);
-        if (window.showAlert) window.showAlert(`Taggers folder "${name}" not found. Use Set Directory to choose it again.`, "warn");
+        if (window.showAlert) window.showAlert(`Taggers folder "${name}" not found and was removed. Use Set Directory to add it again.`, "warn");
     }
 }
 
