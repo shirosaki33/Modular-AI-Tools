@@ -238,6 +238,16 @@ async function renameSingleImage() {
         return;
     }
 
+    // Only the main image of a merge can be renamed; the other images just follow it with a number
+    if (typeof memberToPrimary !== 'undefined') {
+        const mainOfGroup = memberToPrimary.get(oldName);
+        if (mainOfGroup && mainOfGroup !== oldName) {
+            document.getElementById('rename-dropdown').classList.remove('open');
+            showAlert(`❌ Only the main image of a merge can be renamed ("${mainOfGroup}"). The other images follow its name with a number.`, 'warn');
+            return;
+        }
+    }
+
     const extMatch       = oldName.match(/\.[^.]+$/);
     const oldExt         = extMatch ? extMatch[0] : '';
     const oldNameWithoutExt = oldExt ? oldName.slice(0, -oldExt.length) : oldName;
@@ -305,6 +315,7 @@ async function renameSingleImage() {
 
         // Update merge-group membership (interface-only "alternate versions")
         if (typeof updateMergeGroupFileName === 'function') updateMergeGroupFileName(oldName, newName);
+        if (typeof mergeFollowPrimaryRename === 'function') await mergeFollowPrimaryRename(oldName, newName);   // the other images of the merge follow the new name
             if (typeof renameViewCountEntry === 'function') renameViewCountEntry(oldName, newName);
             if (typeof ghVoiceRename === 'function') ghVoiceRename(oldName, newName);
         if (typeof renderMergeVersionStrip === 'function') renderMergeVersionStrip(newName);
@@ -353,6 +364,7 @@ async function batchRenameImages(checkboxes) {
 
     for (let i = 0; i < checkboxes.length; i++) {
         const oldName    = checkboxes[i].dataset.filename;
+        if (typeof memberToPrimary !== 'undefined' && memberToPrimary.get(oldName) && memberToPrimary.get(oldName) !== oldName) { skipped++; continue; }   // followers keep following the main image
         const extMatch   = oldName.match(/\.[^.]+$/);
         const ext        = extMatch ? extMatch[0] : '.png';
         const num        = String(i + 1).padStart(padding, '0');
@@ -398,6 +410,7 @@ async function batchRenameImages(checkboxes) {
             }
 
             if (typeof updateMergeGroupFileName === 'function') updateMergeGroupFileName(oldName, newName);
+            if (typeof mergeFollowPrimaryRename === 'function') await mergeFollowPrimaryRename(oldName, newName);   // the other images of the merge follow the new name
             if (typeof renameViewCountEntry === 'function') renameViewCountEntry(oldName, newName);
             if (typeof ghVoiceRename === 'function') ghVoiceRename(oldName, newName);
 
@@ -523,6 +536,7 @@ async function autoRenameNewFiles(dirHandle) {
     const pendingFiles = [];
 
     currentFiles.forEach(f => {
+        if (typeof memberToPrimary !== 'undefined' && memberToPrimary.get(f.name) && memberToPrimary.get(f.name) !== f.name) return;   // merge followers are named after their main image
         const extMatch = f.name.match(/\.[^.]+$/);
         const ext      = extMatch ? extMatch[0] : '';
         const nameOnly = f.name.slice(0, f.name.length - ext.length);
@@ -599,6 +613,7 @@ async function autoRenameNewFiles(dirHandle) {
             }
 
             if (typeof updateMergeGroupFileName === 'function') updateMergeGroupFileName(oldName, newName);
+            if (typeof mergeFollowPrimaryRename === 'function') await mergeFollowPrimaryRename(oldName, newName);   // the other images of the merge follow the new name
             if (typeof renameViewCountEntry === 'function') renameViewCountEntry(oldName, newName);
             if (typeof ghVoiceRename === 'function') ghVoiceRename(oldName, newName);
 

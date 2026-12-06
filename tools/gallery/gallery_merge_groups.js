@@ -253,15 +253,37 @@ async function confirmMergeSelected() {
     }
 
     // Uma imagem só pode pertencer a um grupo por vez: tira cada selecionada
-    // de qualquer grupo anterior antes de montar o novo.
+    // de qualquer grupo anterior antes de montar o novo. Guarda um retrato dos grupos
+    // afetados para arrumar o que sobrar deles (nova principal, nomes) no final.
+    const affected = new Map();                                // old main image -> its members before the change
+    ordered.forEach(name => {
+        const p = memberToPrimary.get(name);
+        if (p && !affected.has(p)) affected.set(p, [...(mergeGroups.get(p) || [])]);
+    });
     ordered.forEach(name => removeFromMergeGroup(name, { skipPersist: true }));
+
+    let renamed = 0;
+    // Merges that lost images: if their main image left, the next image becomes the main one with its original name and the others follow it.
+    // Done first so the numbers freed by the images that left can be reused by the new merge.
+    for (const [oldPrimary, oldMembers] of affected) {
+        if (!ordered.includes(oldPrimary)) continue;           // main image stayed: nothing to rename
+        const left = oldMembers.filter(n => !ordered.includes(n));
+        if (left.length === 0) continue;
+        const oldBase = oldPrimary.substring(0, oldPrimary.lastIndexOf('.')) || oldPrimary;
+        if (left.length === 1) { await restoreOriginalName(left[0]); continue; }
+        const np = await restoreOriginalName(memberToPrimary.get(left[0]) || left[0]);
+        renamed += await syncMergeFileNames(np, oldBase);
+    }
+
+    // A picked image that was a follower in another merge (name_2...) takes its original name back before becoming the main image
+    if (displayNames.has(ordered[0])) ordered[0] = await restoreOriginalName(ordered[0]);
 
     mergeGroups.set(ordered[0], ordered);
     ordered.forEach(name => memberToPrimary.set(name, ordered[0]));
     groupActiveIndex.set(ordered[0], 0);
 
+    renamed += await syncMergeFileNames(ordered[0]);
     await persistMergeGroups();
-    const renamed = await syncMergeFileNames(ordered[0]);
     showAlert(`🔗 ${ordered.length} images merged — "${ordered[0]}" stays visible in the grid.` + (renamed ? ` ${renamed} file(s) renamed to match.` : ''), 'success');
     cancelMergeMode();
     renderGrid();
@@ -325,26 +347,38 @@ async function renameImageQuiet(oldName, newName) {
     if (typeof ghVoiceRename === 'function') ghVoiceRename(oldName, newName);
 }
 
-async function syncMergeFileNames(primary) {
+async function syncMergeFileNames(primary, oldBase) {
     const members = mergeGroups.get(primary);
     if (!members || !currentHandle) return 0;
-    const pBase = primary.substring(0, primary.lastIndexOf('.')) || primary;
-    const pat = new RegExp('^' + pBase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '_(\\d+)\\.[^.]+$', 'i');
+    const esc = t => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const baseOf = n => n.substring(0, n.lastIndexOf('.')) || n;
+    const pBase = baseOf(primary);
+    const pat = new RegExp('^' + esc(pBase) + '_(\\d+)\\.[^.]+$', 'i');
+    // When the main image was just renamed, the followers (oldBase_N) become newBase_N keeping the same number
+    const oldPat = oldBase ? new RegExp('^' + esc(oldBase) + '_(\\d+)\\.[^.]+$', 'i') : null;
     const taken = new Set();                                   // numbers already used by members that are named correctly
     members.forEach(n => { const m = n.match(pat); if (m) taken.add(parseInt(m[1], 10)); });
     let next = 2, count = 0;
+    const free = async (target, name, num) => !(await _mergeFileExists(target)) &&
+        !(await _mergeFileExists(`${pBase}_${num}.json`) && await _mergeFileExists(baseOf(name) + '.json'));
     for (const name of [...members]) {
         if (name === primary || pat.test(name)) continue;
         const ext = (name.match(/\.[^.]+$/) || [''])[0];
-        let target;
-        for (;;) {
-            while (taken.has(next)) next++;
-            target = `${pBase}_${next}${ext}`;
-            const jsonClash = await _mergeFileExists(`${pBase}_${next}.json`) && await _mergeFileExists((name.substring(0, name.lastIndexOf('.')) || name) + '.json');
-            if (!(await _mergeFileExists(target)) && !jsonClash) break;
+        let target = null;
+        const om = oldPat ? name.match(oldPat) : null;
+        if (om) {
+            const n = parseInt(om[1], 10), cand = `${pBase}_${n}${ext}`;
+            if (!taken.has(n) && await free(cand, name, n)) { target = cand; taken.add(n); }
+        }
+        if (!target) {
+            for (;;) {
+                while (taken.has(next)) next++;
+                const cand = `${pBase}_${next}${ext}`;
+                if (await free(cand, name, next)) { target = cand; break; }
+                taken.add(next);
+            }
             taken.add(next);
         }
-        taken.add(next);
         const disp = ghDisplayBase(name);                      // o que a interface já mostra para esta imagem
         try {
             await renameImageQuiet(name, target);
@@ -355,6 +389,46 @@ async function syncMergeFileNames(primary) {
         catch (e) { console.error('Merge rename failed for', name, e); }
     }
     return count;
+}
+
+/* The main image of a merge was renamed (by hand, batch or auto-rename): the other images follow its new name (newName_2, newName_3...). */
+async function mergeFollowPrimaryRename(oldName, newName) {
+    if (!mergeGroups.has(newName) || !currentHandle) return 0;
+    const oldBase = oldName.substring(0, oldName.lastIndexOf('.')) || oldName;
+    return await syncMergeFileNames(newName, oldBase);
+}
+
+/* An image that leaves a merge gets its original name back (the one the interface was showing), when that name is free. */
+async function _clearDisplayName(fileName) {
+    const jn = (fileName.substring(0, fileName.lastIndexOf('.')) || fileName) + '.json';
+    try {
+        const data = JSON.parse(await (await (await currentHandle.getFileHandle(jn)).getFile()).text());
+        delete data.display_name;
+        if (Object.keys(data).every(k => k === 'file_name')) {          // the JSON only existed to hold the display name
+            await currentHandle.removeEntry(jn);
+            if (typeof currentJsonFiles !== 'undefined') currentJsonFiles.delete(jn);
+        } else {
+            const w = await (await currentHandle.getFileHandle(jn)).createWritable();
+            await w.write(JSON.stringify(data, null, 2)); await w.close();
+        }
+    } catch (e) { /* no JSON or invalid: nothing to clear */ }
+}
+
+async function restoreOriginalName(name) {
+    const disp = displayNames.get(name);
+    if (!disp || !currentHandle) return name;
+    const ext = (name.match(/\.[^.]+$/) || [''])[0];
+    const target = disp + ext;
+    if (target !== name) {
+        const oldBase = name.substring(0, name.lastIndexOf('.')) || name;
+        if (/[\\/:*?"<>|]/.test(target) || await _mergeFileExists(target) ||
+            (await _mergeFileExists(disp + '.json') && await _mergeFileExists(oldBase + '.json'))) return name;
+        try { await renameImageQuiet(name, target); }
+        catch (e) { console.error('Could not restore original name for', name, e); return name; }
+    }
+    displayNames.delete(name);
+    await _clearDisplayName(target);
+    return target;
 }
 
 /* ----------------------------------------------------------------
