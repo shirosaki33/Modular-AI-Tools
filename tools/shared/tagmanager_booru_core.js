@@ -407,7 +407,12 @@
             }
             return json;
         }
-        const hasFlatAliases = c => Object.keys(c).some(k => c[k] && c[k].aliasTo);
+        // Only aliases that pack() can really fold count: an alias whose main tag is missing stays flat on disk, and
+        // counting it rewrote the whole cache (tens of MB) on every page load.
+        const hasFlatAliases = c => Object.keys(c).some(k => {
+            const t = c[k] && c[k].aliasTo ? toKey(c[k].aliasTo) : null;
+            return !!(t && t !== k && isRealMain(c[t]));
+        });
 
         /* ---------- persistência ---------- */
         let persistTimer = null;

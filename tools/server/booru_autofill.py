@@ -1493,38 +1493,18 @@ class Filler:
         log('Loaded: Danbooru {:,} tags, e621 {:,} tags, wiki texts {:,}/{:,}, wiki mode "{}"'.format(
             c['danbooru'], c['e621'], len(st.wiki['danbooru']), len(st.wiki['e621']), self.wiki_mode()))
         if n:
-            log('Recovered {:,} changes from the temporary files of the last run'.format(n), 'SAVE')
+            log('{:,} downloaded changes are waiting in the temporary files (imported on server start or from the index)'.format(n))
             self.commit()
         self.last_commit = time.time()
         return True
 
     def commit(self):
-        """Pauses both site threads between two steps, moves the temporary files into the final files, resumes them."""
+        """Writes what was downloaded into the temporary files. The final files are NOT touched here: they are only
+        changed by merge_temp() (server start or the import button of the index)."""
         if self.store is None:
             return
-        if not tools_present(self.root):                        # safety trigger, checked right before the final files would change
-            self.tools_gone = True
-            self.store.flush_journals()
-            return
-        if self.gate.active and self.gate.allow_use():          # a page is using the files: only the temporary files grow, the final ones wait
-            self.store.flush_journals()
-            self.last_commit = time.time()
-            return
-        with self.cv:
-            self.committing = True
-            deadline = time.time() + 180
-            while self.active > 0 and time.time() < deadline:
-                self.cv.wait(0.5)
-        try:
-            self.store.ingest_external()
-            self.store.stats = {s: dict(self.session[s]) for s in SITES}
-            self.store.state['cursor'] = dict(self.cursor)
-            self.store.commit()
-            self.last_commit = time.time()
-        finally:
-            with self.cv:
-                self.committing = False
-                self.cv.notify_all()
+        self.store.flush_journals()
+        self.last_commit = time.time()
 
     def maybe_commit(self):
         every = max(30.0, float(self.cfg().get('commit_every_seconds', 180)))
@@ -1693,6 +1673,29 @@ class Filler:
         return all(self.done.values())
 
 
+def merge_temp(root):
+    """Imports the temporary files into the final files. Returns the exit code."""
+    if not tools_present(root):
+        log('Tag Manager / Prompt Helper were not found in the folder - nothing imported', 'WARN')
+        return 0
+    try:
+        st = Store(os.path.join(root, 'local'))
+        if not st.load():
+            log('Some cache file could not be read - nothing imported (the temporary files are kept)', 'WARN')
+            return 1
+        n = st.replay()
+        if not n and not st.ext_files:
+            log('Nothing to import')
+            return 0
+        st.stats = st.state.get('stats') or {}
+        st.commit()
+        log('Imported {:,} downloaded changes into the database'.format(n), 'SAVE')
+        return 0
+    except Exception as e:
+        log('Import failed: {} (the temporary files are kept)'.format(e), 'FAILED')
+        return 1
+
+
 class Off(Exception):
     """The master switch was turned off while working."""
 
@@ -1702,9 +1705,12 @@ def main():
     ap.add_argument('--root', required=True)
     ap.add_argument('--port', type=int, required=True)
     ap.add_argument('--server-pid', type=int, default=0)
+    ap.add_argument('--merge-only', action='store_true')
     a = ap.parse_args()
     root = os.path.abspath(a.root)
     local = os.path.join(root, 'local')
+    if a.merge_only:
+        sys.exit(merge_temp(root))
     stop_file = os.path.join(local, '.autofill_stop')
     try:
         if os.path.exists(stop_file):
@@ -1746,7 +1752,7 @@ def main():
 
     PROXY['port'] = a.port
     gate = Gate(a.port, a.server_pid, stop_file, wake_file)
-    gate.allow_use = lambda: bool(cfg_fn().get('work_while_in_use', True))
+    gate.allow_use = lambda: False                          # downloads only while no tool page is open
     temp_dir = os.path.join(local, TEMP_DIR)
 
     def temp_pending():
@@ -1760,7 +1766,7 @@ def main():
         except OSError:
             return False
     filler = Filler(root, gate, cfg_fn)
-    log('Auto-fill worker started (it only works while no page that uses the Danbooru / e621 files is open)')
+    log('Auto-fill worker started (it only downloads while no tool page is open; downloads wait in the temporary files)')
     try:
         os.remove(wake_file)
     except OSError:
@@ -1791,8 +1797,6 @@ def main():
                         next_at = None
                         rc = cfg_fn()
                         sweep_reset_due = True                           # the id sweeps look again for what is new
-                    elif not gate.active and temp_pending():             # temporary files left by a session in which a page was open: move them now
-                        next_at = None
                     else:
                         set_status('manual' if next_at == float('inf') else 'waiting', None if next_at == float('inf') else int(next_at * 1000))
                         gate.sleep(1)
@@ -1826,14 +1830,14 @@ def main():
                     gate.woken()
                     next_at = (time.time() + mins * 60) if mins > 0 else float('inf')
             except Paused:
-                filler.release('A page that uses the Danbooru / e621 files is open - auto-fill paused')
+                filler.release('A tool page is open - auto-fill paused')
                 while True:
                     try:
                         gate.sleep(2)
                         break
                     except Paused:
                         time.sleep(2)
-                log('No page is using the files any more - auto-fill resumes')
+                log('No tool page is open any more - auto-fill resumes')
             except Off:
                 filler.release('Auto-fill was switched off')
                 gate.sleep(10)

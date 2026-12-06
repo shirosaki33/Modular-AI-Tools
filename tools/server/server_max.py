@@ -487,6 +487,11 @@ atexit.register(lambda: WRITER.wait(timeout=30))
 
 
 # ---------------------------------------------------------------- pages that use the shared cache files
+TOOL_HEARTBEAT = (b"<script>(function(){var id='tool-'+Math.random().toString(36).slice(2);"
+                  b"function s(v){fetch('/api/booru_presence',{method:'POST',keepalive:true,headers:{'Content-Type':'application/json'},"
+                  b"body:JSON.stringify({id:id,state:v})}).catch(function(){});}"
+                  b"s('open');setInterval(function(){s('open');},20000);"
+                  b"addEventListener('pagehide',function(){s('closed');});addEventListener('pageshow',function(){s('open');});})();</script>")
 _presence_lock = threading.Lock()
 _pages = {}            # page id -> time of its last ping
 _presence_last = 0.0   # last time a page USED the shared files (a lookup / a save: tools/shared/tagmanager_booru_core.js)
@@ -712,8 +717,30 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             code, data = 500, {'error': str(e)}
         self._reply(code, json.dumps(data, ensure_ascii=False).encode('utf-8'))
 
+    def _tool_page(self, route):
+        """Serves a tool page with the heartbeat added, so the auto-fill knows that a tool is open."""
+        name = unquote(route.lstrip('/'))
+        if '/' in name or '\\' in name or not name.lower().endswith('.html') or name.lower() == 'index.html':
+            return False
+        try:
+            with open(os.path.join(ROOT, name), 'rb') as f:
+                page = f.read()
+        except OSError:
+            return False
+        i = page.rfind(b'</body>')
+        page = page[:i] + TOOL_HEARTBEAT + page[i:] if i >= 0 else page + TOOL_HEARTBEAT
+        self.send_response(200)
+        self.send_header('Content-Type', 'text/html; charset=utf-8')
+        self.send_header('Content-Length', str(len(page)))
+        self.send_header('Cache-Control', 'no-store')
+        self.end_headers()
+        self.wfile.write(page)
+        return True
+
     def do_GET(self):
         route = self.path.split('?')[0]
+        if self._tool_page(route):
+            return
         if route.startswith('/api/') and not self._same_origin():
             return self._forbidden(route)
         if route.startswith('/api/florence/'):
@@ -968,6 +995,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             global _worker_state
             if data.get('worker') in ('working', 'idle'):          # the auto-fill worker tells whether it holds the files
                 _worker_state = data['worker']
+            elif data.get('state') in ('open', 'closed') and data.get('id'):   # heartbeat of every tool page (TOOL_HEARTBEAT)
+                presence_touch(str(data['id'])[:64], closing=data['state'] == 'closed')
             else:                                                  # a page: 'use' = it is looking tags up / saving them right now
                 presence_touch()                                   # only "used a moment ago" counts: an open page that does not touch tags does not block the worker
             self._reply(200, b'{"status": "success"}')
@@ -1034,6 +1063,15 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 n = int(self.headers.get('Content-Length', 0))
                 data = json.loads(self.rfile.read(min(n, 4096)).decode('utf-8')) if n else {}
                 p = AUTOFILL.get('proc')
+                if data.get('action') == 'import':
+                    if AUTOFILL.get('merging'):
+                        return self._reply(409, b'{"status": "error", "message": "An import is already running."}')
+                    presence_state()                               # drops pages that stopped pinging
+                    if _pages:
+                        return self._reply(409, b'{"status": "error", "message": "Close the tool tabs first, then import."}')
+                    AUTOFILL['merging'] = True
+                    threading.Thread(target=merge_fill, name='fill-import', daemon=True).start()
+                    return self._reply(200, b'{"status": "success"}')
                 if data.get('action') != 'check_now':
                     return self._reply(400, b'{"status": "error", "message": "unknown action"}')
                 if not (p and p.poll() is None):
@@ -1449,7 +1487,46 @@ def _warmup():
     WARMUP['seconds'] = round(time.time() - t0, 1)
 
 
+def fill_pending():
+    """Bytes of downloaded data still waiting in the temporary files."""
+    total = 0
+    temp = os.path.join(LOCAL_DIR, 'autofill_temp')
+    try:
+        paths = [os.path.join(temp, f) for f in os.listdir(temp) if f.endswith('.jsonl')]
+    except OSError:
+        paths = []
+    try:
+        paths += [os.path.join(LOCAL_DIR, f) for f in os.listdir(LOCAL_DIR) if f.startswith('comfy_pending')]
+    except OSError:
+        pass
+    for p in paths:
+        try:
+            total += os.path.getsize(p)
+        except OSError:
+            pass
+    return total
+
+
+def merge_fill():
+    """The ONLY place where the auto-fill downloads enter the database: on server start and on the index button.
+    The worker is stopped meanwhile and started again afterwards."""
+    AUTOFILL['merging'] = True
+    try:
+        stop_autofill()
+        if fill_pending():
+            log('INFO', 'Importing the auto-fill downloads into the database...')
+            script = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'booru_autofill.py')
+            subprocess.call([sys.executable, '-u', script, '--root', ROOT, '--port', str(PORT), '--merge-only'], cwd=ROOT)
+    except Exception as e:
+        log('FAILED', 'Could not import the auto-fill downloads: {}'.format(e))
+    finally:
+        AUTOFILL['merging'] = False
+        start_autofill()
+
+
 def start_autofill():
+    if AUTOFILL.get('merging'):
+        return
     cfg = CONFIG.get('booru_autofill') or {}
     script = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'booru_autofill.py')
     if not cfg.get('enabled', False) or not os.path.isfile(script) or not tools_installed():
@@ -1496,7 +1573,7 @@ def server_status():
         pass
     p = AUTOFILL.get('proc')
     return {'pid': os.getpid(), 'warmup': WARMUP, 'presence': presence_state(),
-            'autofill': {'running': bool(p and p.poll() is None), 'state': state, 'schedule': sched}, 'queue': booru_queue_status(), 'tools_installed': tools_installed(),
+            'autofill': {'running': bool(p and p.poll() is None), 'state': state, 'schedule': sched}, 'queue': booru_queue_status(), 'fill_pending': fill_pending(), 'merging': bool(AUTOFILL.get('merging')), 'tools_installed': tools_installed(),
             'config': {k: v for k, v in CONFIG.items() if not k.startswith('_')}}
 
 
@@ -1506,7 +1583,7 @@ log('INFO', 'Server running at http://localhost:{}  (press Ctrl+C to stop)'.form
 log('INFO', 'Serving folder: {}'.format(ROOT))
 log('INFO', 'Cache files are saved to: {}'.format(LOCAL_DIR))
 threading.Thread(target=_warmup, name='warmup', daemon=True).start()
-start_autofill()
+merge_fill()                                       # imports what was downloaded, then starts the worker (pages wait meanwhile)
 atexit.register(stop_autofill)
 threading.Timer(0.5, open_browser).start()
 try:

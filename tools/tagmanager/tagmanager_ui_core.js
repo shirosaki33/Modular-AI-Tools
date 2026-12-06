@@ -748,9 +748,10 @@ function revokeImageFileUrls(files) {
    reordenado por window.finishLoading logo depois), então roda em
    lotes paralelos de tamanho controlado.
 --------------------------------------------------------------------- */
-window.processImageEntriesBatched = async function(fileEntries, dirHandle, concurrency = 20) {
+window.processImageEntriesBatched = async function(fileEntries, dirHandle, concurrency = 20, isStale = null) {
     let anyConfigNeedsSave = false;
     for (let i = 0; i < fileEntries.length; i += concurrency) {
+        if (isStale && isStale()) break;      // another folder was chosen meanwhile
         const chunk = fileEntries.slice(i, i + concurrency);
         const results = await Promise.all(chunk.map(entry => window.processSingleImage(entry, dirHandle, false)));
         if (results.some(r => r)) anyConfigNeedsSave = true;
@@ -806,7 +807,27 @@ function _clearLevelsFrom(n) {
     }
 }
 
-async function _loadFolderLevel(targetHandle, level, onSubdirs) {
+/* Folder switching: the subfolder list shows up before the images (from the saved
+   list, tagmanager_dir_cache.js) and a newer choice cancels the load in progress.
+   Loads run one at a time, so two folders never mix in the image list. */
+let _loadSeq = 0, _loadChain = Promise.resolve();
+function _loadFolderLevel(targetHandle, level, onSubdirs) {
+    const seq = ++_loadSeq;
+    const isStale = () => seq !== _loadSeq;
+    const depth = Math.max(1, Math.min(window.TM_MAX_FOLDER_DEPTH, window.tmFolderDepth || 3));
+    const root = window.rootHandle;
+    const preview = (onSubdirs && level < depth && window.tmDirCache)
+        ? window.tmDirCache.get(root, targetHandle).then(m => { if (m && m.size && !isStale()) onSubdirs(m); return m; }).catch(() => null)
+        : Promise.resolve(null);
+    const run = _loadChain.then(async () => {
+        await preview;
+        if (!isStale()) await _readFolderLevel(targetHandle, level, onSubdirs, isStale, root);
+    });
+    _loadChain = run.catch(() => {});
+    return run;
+}
+
+async function _readFolderLevel(targetHandle, level, onSubdirs, isStale, root) {
     // Corpo protegido: em caso de erro, avisa e ainda chama finishLoading()
     // para a UI nunca ficar num estado travado/mudo.
     try {
@@ -834,9 +855,13 @@ async function _loadFolderLevel(targetHandle, level, onSubdirs) {
                 subdirs.set(entry.name, entry);
             }
         }
-        const configNeedsSave = await window.processImageEntriesBatched(fileEntries, targetHandle);
+        if (!isStale() && level < depth) {                // as soon as the folder is listed
+            if (onSubdirs) onSubdirs(subdirs);
+            if (window.tmDirCache) window.tmDirCache.set(root, targetHandle, subdirs);
+        }
+        const configNeedsSave = await window.processImageEntriesBatched(fileEntries, targetHandle, 20, isStale);
+        if (isStale()) { window._tmFolderLoading = false; return; }
         if (configNeedsSave) await window.saveDatasetConfig(targetHandle);
-        if (onSubdirs) onSubdirs(subdirs);
         if (window.TMPsd && typeof window.TMPsd.setFound === 'function') window.TMPsd.setFound(targetHandle, psdEntries);
     } catch (e) {
         console.error(`Loading folder (level ${level}) failed:`, e);
@@ -852,9 +877,11 @@ function _showSubdirSelect(sel, handlesMap, subdirs, headerHtml) {
     subdirs.forEach((h, name) => handlesMap.set(name, h));
     if (!sel) return;
     if (handlesMap.size > 0) {
+        // may run twice (saved list, then disk): keep only the first option before refilling
+        const header = headerHtml !== undefined ? headerHtml : (sel.options[0] ? sel.options[0].outerHTML : '');
         sel.style.display = 'inline-block';
-        _fillSubDirSelect(sel, Array.from(handlesMap.keys()), headerHtml);
-    }
+        _fillSubDirSelect(sel, Array.from(handlesMap.keys()), header);
+    } else sel.style.display = 'none';
 }
 
 window.loadGallery = async function(dirHandle) {

@@ -118,10 +118,12 @@
 
     <div id="auto-dropdown" class="settings-dropdown">
         <div id="autoStatus">Loading…</div>
-        <button class="btn-act" id="btnCheckNow" title="Starts a check right now, even when the automatic re-check is off. It still steps aside while a tool is using the tag databases.">▶ Check now</button>
+        <button class="btn-act" id="btnCheckNow" title="Starts a check right now, even when the automatic re-check is off. It only downloads while no tool is open.">▶ Check now</button>
+        <button class="btn-act" id="btnImportFill" title="Moves the downloaded tags from the temporary files into the database. Close the tool tabs first. This also happens every time the server starts.">⇪ Import downloads</button>
+        <div class="note" id="fillPending"></div>
         <hr>
         <div class="settings-group-label">⏱ Schedule <span style="text-transform:none;font-weight:normal;">(applies within seconds)</span></div>
-        <label title="Works in the background while the server runs, and steps aside when a page uses tags. This is the same switch as the 🤖 Auto-fill when idle option of Tag Manager and Prompt Helper."><input type="checkbox" data-k="booru_autofill.enabled"> 🤖 Auto-fill enabled (master switch)</label>
+        <label title="Downloads while the server runs and no tool is open. Downloads stay in temporary files until imported. This is the same switch as the 🤖 Auto-fill when idle option of Tag Manager and Prompt Helper."><input type="checkbox" data-k="booru_autofill.enabled"> 🤖 Auto-fill enabled (master switch)</label>
         <div class="note" style="margin:2px 0 6px 22px;">Automatic: downloads what is missing, then keeps searching both sites for any tag that is not saved yet (at least 1 post; 0 posts only for new aliases and deprecated tags). Speed and timing are chosen by the worker.</div>
         <details>
             <summary>Advanced (manual tuning)</summary>
@@ -130,7 +132,6 @@
         <label title="Off = only aliases created from now on are taken (the old ones are found when a tag is looked up). On = reads every active alias once; this can be a very large download."><input type="checkbox" data-k="booru_autofill.alias_backlog"> Also read old aliases (large)</label>
         <label title="Off = after the server starts the worker stays quiet until you press Check now."><input type="checkbox" data-k="booru_autofill.run_on_start"> Start working when the server starts</label>
         <label title="After everything saved is complete, walks the WHOLE tag list of each site by id (no page limit) and adds every tag that has at least 1 post that is not saved yet. Later rounds only read what was created since. New aliases and deprecated tags are also taken, even with 0 posts. Same timer as the re-check."><input type="checkbox" data-k="booru_autofill.random_download"><span>Random tag download<span class="note">Searches the whole site for tags that are not saved yet.</span></span></label>
-        <label title="On: opening Tag Manager / Prompt Helper does not stop the worker. It keeps downloading into small temporary files without touching the database files in use, and moves them into the final files after you stop using tags (see Resume after tag use). Off: the worker stops while a tool uses tags."><input type="checkbox" data-k="booru_autofill.work_while_in_use"><span>Keep downloading while a tool is open<span class="note">Saved to temporary files; applied to the database after you finish.</span></span></label>
         <label class="row" title="When everything is up to date the worker looks again after this time (new tags on the sites, catalog). 0 = never: only when you press Check now.">Re-check when up to date (min, 0 = manual)<input type="number" min="0" data-k="booru_autofill.recheck_minutes"></label>
         <label class="row" title="How long after the last tag use before the worker starts again.">Resume after tag use (s)<input type="number" min="0" data-k="booru_autofill.idle_grace_seconds"></label>
 
@@ -150,7 +151,6 @@
         <label class="row" title="e621 asks every program to say who runs it. It is sent as: ModularAITools/1.0 (by your-name on e621). Not needed for Danbooru.">Your e621 username<input type="text" maxlength="60" style="width:130px" data-k="booru_autofill.e621_username"></label>
         <label class="row">Delay between requests, Danbooru (ms)<input type="number" min="0" data-k="booru_autofill.request_delay_ms.danbooru"></label>
         <label class="row" title="e621 allows about 1 request per second, so values below 1000 are raised to 1000.">Delay between requests, e621 (ms)<input type="number" min="0" data-k="booru_autofill.request_delay_ms.e621"></label>
-        <label class="row" title="Each site writes what it learns into a small temporary file at once. This is how often both temporary files are moved into the final files together (minimum 30).">Move to the final files every (s)<input type="number" min="30" data-k="booru_autofill.commit_every_seconds"></label>
             <div class="settings-group-label">🚦 Request queue</div>
             <label title="Only for the automatic work (auto-fill and random download): its requests to Danbooru / e621 wait in one queue per site, one at a time. The first thing the queue does is check that the site is online; only when it is, the requests go on. Tag Manager and Prompt Helper are NOT affected: they ask the sites directly, as before."><input type="checkbox" data-k="request_queue.enabled"><span>Use the request queue (auto-fill only)<span class="note">Checks first that the site is online. Pages are not affected.</span></span></label>
             <label class="row" title="How old the last online check can be before the queue checks the site again.">Check online every (s)<input type="number" min="5" data-k="request_queue.check_online_every_seconds"></label>
@@ -189,11 +189,11 @@
                 <p>The 🤖 button next to ⚙️ holds everything the server does by itself. A background worker keeps the local Danbooru / e621 databases up to date, even with every page closed. It steps aside as soon as a tool really uses tags (a lookup, a fill, a save) and starts again a little after you stop. A page that is merely open does not block it. This switch is the same as <b>🤖 Auto-fill when idle</b> in Tag Manager and Prompt Helper.</p>
                 <ul>
                     <li><b>Safety trigger:</b> the automations only run when <code>tag manager.html</code> or <code>prompt helper.html</code> is installed in this folder. Without them the master switch and the random download stay off (and cannot be turned on).</li>
-                    <li><b>▶ Check now:</b> starts a check immediately, even when the automatic re-check is off. It still steps aside while a tool is using tags.</li>
+                    <li><b>▶ Check now:</b> starts a check immediately, even when the automatic re-check is off. It only downloads while no tool is open.</li>
+                    <li><b>⇪ Import downloads:</b> downloads wait in <code>local/autofill_temp/</code>. They enter the database only when the server starts or when you press this button (with the tool tabs closed).</li>
                     <li><b>🤖 Auto-fill enabled (master switch):</b> turns the worker on or off. Turning it on starts it if the server was started with it off.</li>
                     <li><b>Automatic mode:</b> with only the master switch on, the worker first completes what is saved, then walks the whole tag list of Danbooru and e621 <i>by id</i> (no page limit) and adds every tag with at least 1 post that is not saved yet. Tags with 0 posts are taken only when they are new aliases or deprecated tags. Afterwards it only looks for what was created since, sooner after a round that found tags and later after an empty one. Delays slow down by themselves when a site refuses a request. Everything else is in <b>Advanced (manual tuning)</b>; turn off “Automatic speed and timing” there to use fixed numbers.</li>
                     <li><b>Start working when the server starts:</b> off = the worker stays quiet after the server starts until you press Check now.</li>
-                    <li><b>Keep downloading while a tool is open:</b> the worker no longer stops when Tag Manager or Prompt Helper uses tags. It keeps downloading, but only into the small temporary files (<code>local/autofill_temp/</code>); the database files the page is using are not touched. After you stop using tags (and the “Resume after tag use” time passes) the temporary files are merged into the final files; an entry is only taken when it is not older than what the page saved meanwhile. Off = the old behavior (the worker stops while a tool uses tags).</li>
                     <li><b>Random tag download:</b> once everything saved is complete, the worker walks the whole tag list of each site <i>by id</i> (no page limit) and saves every tag with at least 1 post that is not saved yet; tags with 0 posts are taken only when they are new aliases or deprecated tags. Later rounds (the re-check timer) only read what was created since. Speed and timing are automatic unless “Automatic speed and timing” is off.</li>
                     <li><b>🚦 Request queue (Advanced):</b> the requests of the automatic work (auto-fill and random download) wait in one queue per site, so each one asks individually: one at a time, with the pause of the site (e621 at least 1 s). Tag Manager and Prompt Helper do not use the queue: they ask the sites directly, exactly as before, so they are never slowed down by it. The first thing the queue always does is check that the site is online (the same test as the dots); only when it is online the requests go on. When it is not, or when the site refuses a request, the queue waits (<b>Wait when the site is down</b>) and checks again. Turn it off to let the auto-fill ask the sites directly too.</li>
                     <li><b>Re-check when up to date (min):</b> when everything is filled, the worker looks again for new tags after this many minutes (default 10). <code>0</code> = never by itself, only with Check now.</li>
@@ -206,7 +206,6 @@
                     <li><b>Your e621 username:</b> e621 asks every program that uses its API to say who runs it, otherwise it can block the requests (HTTP 403). It is sent as <code>ModularAITools/1.0 (by your-name on e621)</code>. Fill in your own e621 name (an account is not required to exist, but a real name lets the site contact you if something goes wrong).</li>
                     <li><b>Tags per round:</b> how many tags are handled at once. Smaller means gentler on the sites.</li>
                     <li><b>Delay between requests (ms), Danbooru / e621:</b> pause between requests to each site (e621 allows about 1 request per second, so anything below 1000 ms is raised to 1000 ms). Do not set it too low: when a site refuses a request (HTTP 429) the worker waits 1 to 2 minutes and asks the same tag again.</li>
-                    <li><b>Move to the final files every (s)</b> <i>(Advanced)</i>: Danbooru and e621 are processed <i>at the same time</i>. Each one writes what it learns, tag by tag, into its own small temporary file (<code>local/autofill_temp/</code>). This is how often both temporary files are moved together into the final files (cache, wiki texts, unknown tags), each file written in one piece. It also happens before the worker steps aside for a tool, and when the server stops. If the server or the PC stops suddenly, the temporary files are read again on the next start, so nothing is lost. When one site has nothing left to do, it simply stops and the other one carries on alone.</li>
                 </ul>
                 <p class="tip">💡 A copy of each cache file is kept once a day in <code>local/backups/</code> before the worker's first change of the day. The worker never overwrites a file that someone else changed while it was working: it reloads it instead.</p>
             </div>
@@ -352,7 +351,7 @@
                 if (!a.running) return 'Auto-fill: off (the worker is not running)';
                 if (sc.mode === 'off') return 'Auto-fill: off (master switch)';
                 if (f.worker === 'working' || sc.mode === 'working') return 'Auto-fill: working in the background';
-                if (f.active) return 'Auto-fill: paused (a tool is using the tag databases)';
+                if (f.active) return 'Auto-fill: paused (a tool is open)';
                 if (sc.mode === 'manual') return 'Auto-fill: up to date — waiting for “Check now” (automatic re-check is off)';
                 if (sc.mode === 'waiting' && sc.next_check_at) {
                     const m = Math.max(0, Math.round((sc.next_check_at - Date.now()) / 60000));
@@ -369,6 +368,9 @@
                     lines.push('onnxruntime: ' + (on.version ? 'ready ' + on.version : '—'));
                     $('srvStatus').innerHTML = lines.join('<br>');
                     $('autoStatus').textContent = autoLine(s);
+                    const kb = Math.ceil((s.fill_pending || 0) / 1024);
+                    $('fillPending').textContent = s.merging ? 'Importing…' : kb ? 'Waiting to be imported: ' + (kb < 1024 ? kb + ' KB' : (kb / 1024).toFixed(1) + ' MB') : 'Nothing waiting to be imported.';
+                    $('btnImportFill').disabled = !!s.merging || !kb;
                 } catch (e) { $('srvStatus').textContent = 'The local server did not answer.'; $('autoStatus').textContent = 'The local server did not answer.'; }
             }
             let poll = null;
@@ -394,6 +396,14 @@
                 } catch (e) { flash('Could not save the settings.'); }
             }
             inputs.forEach(el => { const go = () => { clearTimeout(timer); timer = setTimeout(save, el.type === 'text' ? 700 : 300); }; el.addEventListener('change', go); if (el.type === 'text') el.addEventListener('input', go); });
+            $('btnImportFill').addEventListener('click', async () => {
+                try {
+                    const r = await fetch('/api/autofill_control', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'import' }) });
+                    const d = await r.json().catch(() => ({}));
+                    flash(r.ok ? 'Import started ✓' : (d.message || 'Could not start the import.'));
+                    setTimeout(status, 1500);
+                } catch (e) { flash('Could not start the import.'); }
+            });
             $('btnCheckNow').addEventListener('click', async () => {
                 try {
                     const r = await fetch('/api/autofill_control', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'check_now' }) });

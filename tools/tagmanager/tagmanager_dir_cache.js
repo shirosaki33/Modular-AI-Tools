@@ -1,0 +1,58 @@
+/* =========================================================================
+   SAVED FOLDER LIST (fast navigation between folders)
+   ---------------------------------------------------------------------
+   Remembers the subfolder names of every folder you open, so the dropdowns
+   appear right away next time; the disk listing then corrects them.
+   Saved in local/tagmanager_cache/<root>.json (localhost). Online it is
+   kept only while the page is open. Images and captions are not cached.
+========================================================================= */
+(function () {
+    'use strict';
+    const isLocal = () => (typeof window.MAT_IS_LOCAL === 'boolean') ? window.MAT_IS_LOCAL
+        : ['localhost', '127.0.0.1', '[::1]', '::1'].includes(location.hostname);
+    const trees = new Map();                      // root id -> Promise<{ file, folders: {relPath: [names]}, timer }>
+
+    function tree(root) {
+        const id = window.rootHandleKey || root.name;
+        if (!trees.has(id)) trees.set(id, (async () => {
+            const t = { id, file: `local/tagmanager_cache/${id.replace(/[^\w.\- ]+/g, '_')}.json`, folders: {}, timer: null };
+            if (isLocal()) try {
+                const r = await fetch('/' + encodeURI(t.file) + '?t=' + Date.now(), { cache: 'no-store' });
+                if (r.ok && /json/i.test(r.headers.get('content-type') || '')) {
+                    const c = await r.json();
+                    if (c && c.id === id && c.folders) t.folders = c.folders;
+                }
+            } catch (e) {}
+            return t;
+        })());
+        return trees.get(id);
+    }
+    const relOf = async (root, dir) => ((await root.resolve(dir)) || []).join('/');
+
+    /* Saved subfolders of dir as Map(name -> handle), or null when unknown */
+    async function get(root, dir) {
+        if (!root || !dir) return null;
+        const t = await tree(root), names = t.folders[await relOf(root, dir)];
+        if (!names) return null;
+        const found = await Promise.all(names.map(n => dir.getDirectoryHandle(n).then(h => [n, h], () => null)));
+        return new Map(found.filter(Boolean));     // folders that no longer exist are skipped
+    }
+
+    async function set(root, dir, subdirs) {
+        if (!root || !dir) return;
+        try {
+            const t = await tree(root), rel = await relOf(root, dir), names = Array.from(subdirs.keys()).sort();
+            if (JSON.stringify(t.folders[rel]) === JSON.stringify(names)) return;
+            t.folders[rel] = names;
+            if (!isLocal()) return;
+            clearTimeout(t.timer);
+            t.timer = setTimeout(() => {
+                fetch('/api/save_local_cache', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ file: t.file, data: { id: t.id, folders: t.folders } }) })
+                    .catch(e => console.warn('[Folder list] could not save:', e));
+            }, 500);
+        } catch (e) { console.warn('[Folder list]', e); }
+    }
+
+    window.tmDirCache = { get, set };
+})();
