@@ -338,6 +338,9 @@
         .merge-nav-btn:hover { background: #7a4fd1; border-color: #b890ff; color: #fff; }
         .grid-item-wrapper.merge-group-item { border-color: rgba(184, 144, 255, 0.35); }
 
+        /* Selection rule: once a merge card is selected nothing else can be selected after it */
+        .grid-item-wrapper.merge-locked { opacity: 0.25; filter: grayscale(0.8) brightness(0.6); pointer-events: none; }
+
         /* Destaque na imagem marcada (última checada) durante a seleção do merge:
            é ela que vira a "principal" — a que fica visível para o grupo. */
         .grid-item-wrapper.merge-primary-candidate {

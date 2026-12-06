@@ -228,6 +228,31 @@ function toggleMergeMode() {
 }
 
 /* ----------------------------------------------------------------
+   REGRA DE SELEÇÃO — um merge nunca funde com outro merge:
+   · imagem solta primeiro e merge depois: permitido;
+   · merge selecionado (primeiro ou depois de soltas) bloqueia qualquer seleção posterior
+     (os demais cards ficam escuros e não podem ser marcados).
+   ---------------------------------------------------------------- */
+function mergeSelectionHasGroup() {
+    return [...GH_SEL['merge-checkbox']].some(n => mergeGroups.has(n));
+}
+function mergeIsLocked(name) {
+    if (!isMergeMode) return false;
+    if (GH_SEL['merge-checkbox'].has(name)) return false;
+    return mergeSelectionHasGroup();
+}
+function mergeRefreshLocks() {
+    const locked = isMergeMode && mergeSelectionHasGroup();
+    document.querySelectorAll('.grid-item-wrapper').forEach(w => {
+        const cb = w.querySelector('.merge-checkbox');
+        if (!cb) return;
+        const lock = locked && !cb.checked;
+        w.classList.toggle('merge-locked', lock);
+        cb.disabled = lock;
+    });
+}
+
+/* ----------------------------------------------------------------
    CRIAR UM GRUPO a partir dos checkboxes marcados na grade.
    A primeira imagem (respeitando a ordenação atual A-Z/Z-A/Normal)
    vira a "principal" — a que aparece na grade e é aberta ao clicar.
@@ -240,6 +265,8 @@ async function confirmMergeSelected() {
         showAlert('❌ Select at least 2 images to merge.', 'warn');
         return;
     }
+
+    if (checked.filter(n => mergeGroups.has(n)).length > 1) { showAlert('❌ A merge cannot be merged with another merge.', 'warn'); return; }
 
     let ordered = [...checked];
     if (sortMode === 1) ordered.sort((a, b) => a.localeCompare(b));

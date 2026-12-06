@@ -766,7 +766,7 @@ function ghBuildCard(fileItem, idx) {
         const inSelectionMode = (typeof isTagMode !== 'undefined' && isTagMode) || (typeof isRenameMode !== 'undefined' && isRenameMode) || (typeof isMergeMode !== 'undefined' && isMergeMode);
 
         if (inSelectionMode) {
-            img.onclick = () => { const cb = wrapper.querySelector('input[type="checkbox"]'); cb.checked = !cb.checked; cb.dispatchEvent(new Event('change', { bubbles: true })); };
+            img.onclick = () => { const cb = wrapper.querySelector('input[type="checkbox"]'); if (cb.disabled) return; cb.checked = !cb.checked; cb.dispatchEvent(new Event('change', { bubbles: true })); };
             const cb = document.createElement('input'); 
             cb.type = 'checkbox'; 
             cb.className = isRenameMode ? 'rename-checkbox' : (isMergeMode ? 'merge-checkbox' : 'tag-checkbox'); 
@@ -776,6 +776,7 @@ function ghBuildCard(fileItem, idx) {
 
             // Modo Merge: a última imagem marcada fica destacada (borda dourada)
             // e é ela que vira a "principal" do grupo — sem precisar de um botão à parte.
+            if (isMergeMode && typeof mergeIsLocked === 'function' && mergeIsLocked(fileItem.name)) { wrapper.classList.add('merge-locked'); cb.disabled = true; }
             // Card of an existing merge: stays compact, with a 🔗 count (selecting it moves the whole group)
             const selGroup = (isMergeMode && typeof mergeGroups !== 'undefined') ? mergeGroups.get(fileItem.name) : null;
             if (selGroup && selGroup.length > 1) {

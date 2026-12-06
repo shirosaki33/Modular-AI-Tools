@@ -349,13 +349,18 @@ function ghClearSel(className) {
 function ghRefreshChecks(className) {
     const s = GH_SEL[className];
     document.querySelectorAll('.' + className).forEach(cb => { cb.checked = !!s && s.has(cb.dataset.filename); });
+    if (className === 'merge-checkbox' && typeof mergeRefreshLocks === 'function') mergeRefreshLocks();
 }
 
 /* "Select All" = every image of the current list (all pages), not only the cards that are in the DOM */
 function selectAllCheckboxes(className) {
     const s = GH_SEL[className];
     const list = (typeof ghList !== 'undefined' && Array.isArray(ghList)) ? ghList : [];
-    if (s) list.forEach(f => s.add(f.name));
+    if (className === 'merge-checkbox' && typeof mergeIsLocked === 'function') {
+        // Select All in merge mode picks loose images only (a merge card must be the last selection) and does nothing once a merge is selected
+        if (typeof mergeSelectionHasGroup === 'function' && mergeSelectionHasGroup()) return;
+        list.forEach(f => { if (!mergeGroups.has(f.name)) s.add(f.name); });
+    } else if (s) list.forEach(f => s.add(f.name));
     ghRefreshChecks(className);
     updateSelectionCount(className);
 }
@@ -391,6 +396,7 @@ document.addEventListener('change', (e) => {
     if (e.target.classList && e.target.classList.contains('rename-checkbox')) updateSelectionCount('rename-checkbox');
     if (e.target.classList && e.target.classList.contains('merge-checkbox')) {
         updateSelectionCount('merge-checkbox');
+        if (typeof mergeRefreshLocks === 'function') mergeRefreshLocks();
         if (typeof markedPrimaryFile !== 'undefined') {
             const fname = e.target.dataset.filename;
             if (e.target.checked) {
