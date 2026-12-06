@@ -776,6 +776,12 @@ function ghBuildCard(fileItem, idx) {
 
             // Modo Merge: a última imagem marcada fica destacada (borda dourada)
             // e é ela que vira a "principal" do grupo — sem precisar de um botão à parte.
+            // Card of an existing merge: stays compact, with a 🔗 count (selecting it moves the whole group)
+            const selGroup = (isMergeMode && typeof mergeGroups !== 'undefined') ? mergeGroups.get(fileItem.name) : null;
+            if (selGroup && selGroup.length > 1) {
+                const gb = document.createElement('div'); gb.className = 'merge-badge'; gb.textContent = '🔗 ' + selGroup.length;
+                gb.title = 'Existing merge: all ' + selGroup.length + ' images move together'; wrapper.appendChild(gb);
+            }
             if (isMergeMode && typeof markedPrimaryFile !== 'undefined' && markedPrimaryFile === fileItem.name) {
                 wrapper.classList.add('merge-primary-candidate');
             }

@@ -328,12 +328,10 @@ function getGalleryFilteredFiles(files) {
     }
 
     // Grupos de "versões alternativas" (só na interface — ver gallery_merge_groups.js):
-    // some com os membros que não são o principal do grupo, exceto enquanto o
-    // usuário está no modo de seleção para criar/editar um grupo (isMergeMode),
-    // onde todas as imagens precisam continuar selecionáveis individualmente.
-    if (typeof isMergeMode === 'undefined' || !isMergeMode) {
-        if (typeof getMergeFilteredFiles === 'function') arr = getMergeFilteredFiles(arr);
-    }
+    // some com os membros que não são o principal do grupo. Isso vale também no modo
+    // Merge: os merges existentes continuam compactos (um card por grupo) e, ao fundir,
+    // o card do grupo leva todas as imagens dele junto.
+    if (typeof getMergeFilteredFiles === 'function') arr = getMergeFilteredFiles(arr);
 
     return arr;
 }

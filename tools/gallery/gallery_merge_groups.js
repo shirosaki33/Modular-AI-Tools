@@ -176,7 +176,7 @@ function enterMergeModeGrid() {
     markedPrimaryFile = null;
     if (typeof ghClearSel === 'function') ghClearSel('merge-checkbox');
     document.getElementById('btn-merge').classList.add('active');
-    showAlert('🔗 Select 2+ images. The last one you check stays highlighted and becomes the one shown in the grid.', 'info');
+    showAlert('🔗 Select 2+ cards. The last one you check stays highlighted and becomes the one shown in the grid. Existing merges stay together as one card.', 'info');
     renderGrid();
     return true;
 }
@@ -251,6 +251,10 @@ async function confirmMergeSelected() {
     if (markedPrimaryFile && ordered.includes(markedPrimaryFile)) {
         ordered = [markedPrimaryFile, ...ordered.filter(n => n !== markedPrimaryFile)];
     }
+
+    // Os merges existentes ficam compactos na seleção (um card por grupo): marcar o card
+    // de um grupo leva TODAS as imagens dele para o novo merge.
+    ordered = [...new Set(ordered.flatMap(n => mergeGroups.get(n) || [n]))];
 
     // Uma imagem só pode pertencer a um grupo por vez: tira cada selecionada
     // de qualquer grupo anterior antes de montar o novo. Guarda um retrato dos grupos
