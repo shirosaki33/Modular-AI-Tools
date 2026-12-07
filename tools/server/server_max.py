@@ -493,6 +493,7 @@ TOOL_HEARTBEAT = (b"<script>(function(){var id='tool-'+Math.random().toString(36
                   b"s('open');setInterval(function(){s('open');},20000);"
                   b"addEventListener('pagehide',function(){s('closed');});addEventListener('pageshow',function(){s('open');});})();</script>")
 _presence_lock = threading.Lock()
+_pending_lock = threading.Lock()   # local/page_pending.jsonl
 _pages = {}            # page id -> time of its last ping
 _presence_last = 0.0   # last time a page USED the shared files (a lookup / a save: tools/shared/tagmanager_booru_core.js)
 _worker_state = 'idle'   # 'working' while the auto-fill worker holds the files in memory
@@ -752,6 +753,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return self._reply(200, json.dumps(names).encode('utf-8'))
         if route == '/api/booru_presence':
             return self._reply(200, json.dumps(presence_state()).encode('utf-8'))
+        if route == '/api/booru_pending':
+            return self._pending_get()
         if route == '/api/booru_counts':
             return self._reply(200, json.dumps(booru_counts()).encode('utf-8'))
         if route == '/api/server_config':
@@ -987,6 +990,52 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             log('FAILED', 'Could not locate the folder: {}'.format(e))
             self._reply(500, json.dumps({'status': 'error', 'message': str(e)}).encode('utf-8'))
 
+    def _pending_get(self):
+        """What the pages learned and is not imported yet (local/page_pending*.jsonl), read back by a page when it loads."""
+        try:
+            names = sorted(f for f in os.listdir(LOCAL_DIR) if f.startswith('page_pending.') and f.endswith('.processing'))
+        except OSError:
+            names = []
+        names.append('page_pending.jsonl')
+        parts = []
+        with _pending_lock:
+            for n in names:
+                try:
+                    with open(os.path.join(LOCAL_DIR, n), 'rb') as f:
+                        parts.append(f.read())
+                except OSError:
+                    pass
+        body = b'\n'.join(p.rstrip(b'\n') for p in parts if p)
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/x-ndjson; charset=utf-8')
+        self.send_header('Content-Length', str(len(body)))
+        self.send_header('Cache-Control', 'no-store')
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _pending_post(self):
+        """A page appends what it learned (tags, wiki texts, unknown flags). The big files are not touched: the lines are
+        moved into them when the server starts or from the index button (merge_fill)."""
+        try:
+            n = int(self.headers.get('Content-Length', 0))
+            if n > 64 * 1024 * 1024:
+                return self._reply(413, b'{"status": "error"}')
+            data = json.loads(self.rfile.read(n).decode('utf-8')) if n else {}
+            lines = []
+            for r in (data.get('records') or []):
+                if (isinstance(r, dict) and r.get('s') in ('danbooru', 'e621') and r.get('o') in ('c', 'cx', 'u', 'w', 'wx')
+                        and isinstance(r.get('k'), str) and r['k']):
+                    lines.append(json.dumps(r, ensure_ascii=False, separators=(',', ':')))
+            if lines:
+                os.makedirs(LOCAL_DIR, exist_ok=True)
+                with _pending_lock:
+                    with open(os.path.join(LOCAL_DIR, 'page_pending.jsonl'), 'a', encoding='utf-8') as f:
+                        f.write('\n'.join(lines) + '\n')
+            self._reply(200, b'{"status": "success"}')
+        except Exception as e:
+            log('FAILED', 'Bad pending lines: {}'.format(e))
+            self._reply(400, b'{"status": "error"}')
+
     def _presence_post(self):
         """Pages that use the Danbooru / e621 files tell they are open (tools/shared/tagmanager_booru_core.js)."""
         try:
@@ -1058,6 +1107,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return self._locate_folder()
         if route == '/api/booru_presence':
             return self._presence_post()
+        if route == '/api/booru_pending':
+            return self._pending_post()
         if route == '/api/autofill_control':
             try:
                 n = int(self.headers.get('Content-Length', 0))
@@ -1496,7 +1547,7 @@ def fill_pending():
     except OSError:
         paths = []
     try:
-        paths += [os.path.join(LOCAL_DIR, f) for f in os.listdir(LOCAL_DIR) if f.startswith('comfy_pending')]
+        paths += [os.path.join(LOCAL_DIR, f) for f in os.listdir(LOCAL_DIR) if f.startswith('comfy_pending') or f.startswith('page_pending')]
     except OSError:
         pass
     for p in paths:

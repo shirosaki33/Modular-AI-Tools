@@ -20,6 +20,77 @@
    site: 'danbooru' | 'e621'. Does nothing outside localhost.
    Must load before tagmanager_booru_core.js (it only uses this when present).
 ========================================================================= */
+/* =========================================================================
+   BOORU PENDING — what the pages learn while open (localhost only)
+   ---------------------------------------------------------------------
+   The pages NEVER rewrite the big files (danbooru_cache.json, e621_cache.json,
+   wiki_full.json, unknown_tags.json) any more. Each change is appended as one
+   small line to local/page_pending.jsonl (POST /api/booru_pending) and moved
+   into the big files by the server only when it starts or from the
+   "Import downloads" button of the index (same as the auto-fill downloads).
+   On load, a page reads that file back, so nothing it learned is lost or
+   downloaded again before the import.
+   Records: { s: 'danbooru'|'e621', o: 'c'|'cx'|'u'|'w'|'wx', k, e?, v? }
+========================================================================= */
+(function () {
+    if (window.BooruPending) return;
+    const isLocal = () => (typeof window.MAT_IS_LOCAL === 'boolean') ? window.MAT_IS_LOCAL
+        : ['localhost', '127.0.0.1', '[::1]', '::1'].includes(window.location.hostname);
+    const KEEPALIVE = 60 * 1024;
+    let loadP = null, queue = [], timer = null, sending = false;
+
+    function load() {
+        if (!isLocal()) return Promise.resolve([]);
+        return loadP || (loadP = (async () => {
+            try {
+                const r = await fetch('/api/booru_pending', { cache: 'no-store' });
+                if (!r.ok) return [];
+                const out = [];
+                (await r.text()).split('\n').forEach(line => {
+                    if (!line) return;
+                    try { const o = JSON.parse(line); if (o && o.s && o.o) out.push(o); } catch (e) {}
+                });
+                return out;
+            } catch (e) { return []; }
+        })());
+    }
+    const post = (records, keepalive) => fetch('/api/booru_pending', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ records }), keepalive }).then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); });
+
+    async function pump() {
+        timer = null;
+        if (sending || !queue.length) return;
+        sending = true;
+        const recs = queue.splice(0);
+        try { await post(recs, false); }
+        catch (e) { queue = recs.concat(queue); console.warn('[Booru] Could not save the pending changes, retrying', e); timer = setTimeout(pump, 3000); }
+        sending = false;
+        if (queue.length && !timer) timer = setTimeout(pump, 300);
+    }
+    function flushUnload() {
+        if (!queue.length) return;
+        const recs = queue.splice(0);
+        let chunk = [], size = 0;
+        const send = () => { if (!chunk.length) return; const body = JSON.stringify({ records: chunk }); try { post(chunk, body.length < KEEPALIVE).catch(() => {}); } catch (e) {} chunk = []; size = 0; };
+        for (const r of recs) {
+            const n = JSON.stringify(r).length + 1;
+            if (size + n > KEEPALIVE - 200) send();
+            chunk.push(r); size += n;
+        }
+        send();
+    }
+    window.BooruPending = {
+        load,
+        add(records, unload) {
+            if (!isLocal() || !records || !records.length) return;
+            queue.push.apply(queue, records);
+            if (unload) { flushUnload(); return; }
+            if (!timer && !sending) timer = setTimeout(pump, 300);
+        }
+    };
+    window.addEventListener('pagehide', flushUnload);
+})();
+
 (function () {
     if (window.WikiFull) return;
 
@@ -36,6 +107,7 @@
     let loadOk = false;          // false until the file was read (or confirmed missing): never overwrite a file we could not read
     let saveTimer = null;
     let dirty = false;
+    const snap = {};             // site -> Map(tag -> entry already saved): only what differs is sent
 
     async function load() {
         if (!isLocal()) return;
@@ -43,16 +115,19 @@
         loadPromise = (async () => {
             try {
                 const res = await fetch('/' + FILE + '?t=' + Date.now(), { cache: 'no-store' });
-                if (res.ok) {
-                    const json = await res.json();
+                let disk = null;
+                if (res.ok) { disk = await res.json(); loadOk = true; }
+                else if (res.status === 404) { disk = {}; loadOk = true; }   // no file yet: nothing to lose
+                if (loadOk) {
+                    // texts learned before the import (local/page_pending.jsonl) are applied on top of the file
+                    const pending = window.BooruPending ? await window.BooruPending.load() : [];
                     SITES.forEach(s => {
-                        const disk = (json && json[s]) || {};
+                        const d = Object.assign({}, (disk && disk[s]) || {});
+                        pending.forEach(r => { if (r.s !== s) return; if (r.o === 'w' && r.e) d[r.k] = r.e; else if (r.o === 'wx') delete d[r.k]; });
+                        snap[s] = new Map(Object.entries(d));            // what is already saved (file + pending)
                         // what was saved in memory before the file finished loading wins
-                        data[s] = Object.assign({}, disk, data[s]);
+                        data[s] = Object.assign(d, data[s]);
                     });
-                    loadOk = true;
-                } else if (res.status === 404) {
-                    loadOk = true;       // no file yet: nothing to lose
                 }
             } catch (e) { /* server not reachable: loadOk stays false */ }
             if (!loadOk) loadPromise = null;   // allow another attempt
@@ -64,8 +139,20 @@
        when it ends. The body (the whole file, can be 100 MB) is built when the write starts — never queued as a copy:
        the old code queued one full copy per request and ran out of memory when the disk was slower than the requests. */
     let inFlight = false, again = false;
+    /* Localhost: only the texts that changed since the last save are sent, as pending lines (see BooruPending);
+       wiki_full.json itself is rewritten only by the server's import. */
     function write(unload) {
         if (!loadOk) return;   // the file could not be read: writing now could erase what is saved
+        if (window.BooruPending) {
+            const recs = [];
+            SITES.forEach(s => {
+                const m = snap[s] || (snap[s] = new Map()), d = data[s];
+                for (const k in d) if (m.get(k) !== d[k]) { recs.push({ s, o: 'w', k, e: d[k] }); m.set(k, d[k]); }
+                for (const k of m.keys()) if (!(k in d)) { recs.push({ s, o: 'wx', k }); m.delete(k); }
+            });
+            window.BooruPending.add(recs, unload);
+            return;
+        }
         const serialize = () => {
             try { return JSON.stringify({ file: FILE, data }); }
             catch (e) { console.warn('[WikiFull] Could not serialize', FILE, e); return null; }   // e.g. string too long: keep running
@@ -128,7 +215,7 @@
             Object.keys(disk).forEach(k => {
                 const d = disk[k], m = mem[k];
                 if (!d || typeof d !== 'object') return;
-                if (!m || ((d.ts || 0) > (m.ts || 0) && !(m.m !== 's' && d.m === 's'))) mem[k] = d;
+                if (!m || ((d.ts || 0) > (m.ts || 0) && !(m.m !== 's' && d.m === 's'))) { mem[k] = d; if (snap[s]) snap[s].set(k, d); }
             });
         });
     }

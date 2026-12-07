@@ -3,8 +3,9 @@
    ---------------------------------------------------------------------
    Remembers the subfolder names of every folder you open, so the dropdowns
    appear right away next time; the disk listing then corrects them.
-   Saved in local/tagmanager_cache/<root>.json (localhost). Online it is
-   kept only while the page is open. Images and captions are not cached.
+   Saved in local/tagmanager_cache/<root>.json (localhost), written ONCE when
+   the page closes (browsing never writes files). Online it is kept only
+   while the page is open. Images and captions are not cached.
 ========================================================================= */
 (function () {
     'use strict';
@@ -44,15 +45,19 @@
             const t = await tree(root), rel = await relOf(root, dir), names = Array.from(subdirs.keys()).sort();
             if (JSON.stringify(t.folders[rel]) === JSON.stringify(names)) return;
             t.folders[rel] = names;
-            if (!isLocal()) return;
-            clearTimeout(t.timer);
-            t.timer = setTimeout(() => {
-                fetch('/api/save_local_cache', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ file: t.file, data: { id: t.id, folders: t.folders } }) })
-                    .catch(e => console.warn('[Folder list] could not save:', e));
-            }, 500);
+            t.dirty = true;
         } catch (e) { console.warn('[Folder list]', e); }
     }
+
+    window.addEventListener('pagehide', () => {
+        if (!isLocal()) return;
+        trees.forEach(p => p.then(t => {
+            if (!t.dirty) return;
+            t.dirty = false;
+            const body = JSON.stringify({ file: t.file, data: { id: t.id, folders: t.folders } });
+            try { fetch('/api/save_local_cache', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body, keepalive: body.length < 60 * 1024 }); } catch (e) {}
+        }));
+    });
 
     window.tmDirCache = { get, set };
 })();

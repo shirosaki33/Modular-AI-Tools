@@ -64,6 +64,7 @@ BACKUP_KEEP = 4
 TEMP_DIR = 'autofill_temp'
 EXT_PREFIX = 'comfy_pending'                  # file of the ComfyUI node, in the same folder as the cache files (local/)
 EXT_LIVE = EXT_PREFIX + '.jsonl'
+PAGE_PREFIX = 'page_pending'                  # what Tag Manager / Prompt Helper learned while open (POST /api/booru_pending)
 
 DEFAULTS = {
     'enabled': True,
@@ -606,14 +607,16 @@ class Store:
         with the same kinds of record as the temporary files of this worker (c / cx / u). The file is renamed first, so the node
         keeps appending to a NEW file; the renamed copy is deleted only after the final files were written (commit),
         and read again by the next run when that did not happen."""
-        live = os.path.join(self.local, EXT_LIVE)
-        if os.path.isfile(live):
-            try:
-                os.replace(live, os.path.join(self.local, '{}.{}.processing'.format(EXT_PREFIX, ms())))
-            except OSError:
-                pass                                            # still open on the other side: the next round takes it
+        for prefix in (EXT_PREFIX, PAGE_PREFIX):
+            live = os.path.join(self.local, prefix + '.jsonl')
+            if os.path.isfile(live):
+                try:
+                    os.replace(live, os.path.join(self.local, '{}.{}.processing'.format(prefix, ms())))
+                except OSError:
+                    pass                                        # still open on the other side: the next round takes it
         try:
-            names = sorted(f for f in os.listdir(self.local) if f.startswith(EXT_PREFIX + '.') and f.endswith('.processing'))
+            names = sorted(f for f in os.listdir(self.local) if f.endswith('.processing') and
+                           (f.startswith(EXT_PREFIX + '.') or f.startswith(PAGE_PREFIX + '.')))
         except OSError:
             return 0
         total = 0
@@ -642,7 +645,7 @@ class Store:
                 continue
             self.ext_files.add(path)
         if total:
-            log('Took {:,} change(s) from the ComfyUI node'.format(total), 'SAVE')
+            log('Took {:,} change(s) from the ComfyUI node and the tool pages'.format(total), 'SAVE')
         return total
 
     def _unknown_apply(self, site, key, flag):

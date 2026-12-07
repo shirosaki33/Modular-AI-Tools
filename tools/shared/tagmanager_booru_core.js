@@ -186,6 +186,8 @@
                     const res = await fetch('/local/unknown_tags.json?t=' + Date.now(), { cache: 'no-store' });
                     if (res.ok) window.unknownTagsCache = Object.assign(window.unknownTagsCache, await res.json());
                 } catch (e) {}
+                // unknown flags learned before the import (local/page_pending.jsonl)
+                if (window.BooruPending) (await window.BooruPending.load()).forEach(r => { if (r.o === 'u' && r.k) applyUnknownFlag(r.s, r.k, !!r.v); });
             } else if (typeof window.getSetting === 'function') {
                 const stored = await window.getSetting('unknown_tags_cache', null);
                 if (stored) window.unknownTagsCache = Object.assign(window.unknownTagsCache, stored);
@@ -195,8 +197,20 @@
         return _unknownLoadPromise;
     };
 
+    const UNKNOWN_FLAGS = { danbooru: ['danbooru', 'dbVerified'], e621: ['e621', 'e621Verified'] };
+    function applyUnknownFlag(site, key, on) {
+        const f = UNKNOWN_FLAGS[site]; if (!f) return;
+        const mem = window.unknownTagsCache;
+        if (on) { const e = mem[key] = mem[key] || { ts: Date.now() }; e[f[0]] = true; e[f[1]] = true; }
+        else { const e = mem[key]; if (!e) return; delete e[f[0]]; delete e[f[1]]; if (!Object.keys(e).some(k => k !== 'ts')) delete mem[key]; }
+    }
+    // localhost: unknown-tag changes are sent as pending lines (BooruPending), never as the whole file
+    const _unknownOps = [];
+    function noteUnknown(site, key, on) { if (isLocalHost() && window.BooruPending) _unknownOps.push({ s: site, o: 'u', k: key, v: !!on }); }
+
     let _unknownSaveTimer = null;
-    window.saveUnknownTags = async function () {
+    window.saveUnknownTags = async function (unload) {
+        if (isLocalHost() && window.BooruPending) { window.BooruPending.add(_unknownOps.splice(0), unload); return; }
         if (isLocalHost()) {
             await postLocalCache('local/unknown_tags.json', window.unknownTagsCache);
         } else if (typeof window.saveSetting === 'function') {
@@ -212,7 +226,8 @@
     const flushUnknown = (unload) => {
         if (!_unknownSaveTimer) return;
         clearTimeout(_unknownSaveTimer); _unknownSaveTimer = null;
-        if (unload && isLocalHost()) postLocalCacheOnUnload('local/unknown_tags.json', window.unknownTagsCache);
+        if (unload && isLocalHost() && window.BooruPending) window.saveUnknownTags(true);
+        else if (unload && isLocalHost()) postLocalCacheOnUnload('local/unknown_tags.json', window.unknownTagsCache);
         else window.saveUnknownTags();
     };
     document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushUnknown(false); });
@@ -353,6 +368,7 @@
             const e = window.unknownTagsCache[key] = window.unknownTagsCache[key] || { ts: Date.now() };
             e[cfg.unknownFlag] = true;
             e[cfg.verifiedFlag] = true;
+            noteUnknown(cfg.id, key, true);
             delete cache()[key];
             keepIndex();
             scheduleUnknownSave();
@@ -362,6 +378,7 @@
             if (!e) return;
             delete e[cfg.unknownFlag];
             delete e[cfg.verifiedFlag];
+            noteUnknown(cfg.id, key, false);
             if (!Object.keys(e).some(k => k !== 'ts')) delete window.unknownTagsCache[key];
             keepIndex();
             scheduleUnknownSave();
@@ -414,9 +431,30 @@
             return !!(t && t !== k && isRealMain(c[t]));
         });
 
-        /* ---------- persistência ---------- */
+        /* ---------- persistência ----------
+           Localhost: the cache file is NEVER rewritten by the page. Only the entries that changed since the last save
+           (compared by reference: every change makes a new entry object) are sent as pending lines (BooruPending);
+           the server moves them into the file when it starts or from the index button. */
         let persistTimer = null;
+        let snap = null;                 // Map(key -> entry already saved: file + pending lines)
+        const touched = new Set();       // entries changed in place (same object)
+        const takeSnapshot = () => { snap = new Map(); const c = cache(); for (const k in c) snap.set(k, c[k]); };
+        function pendingRecords() {
+            if (!snap) return [];
+            const c = cache(), out = [];
+            for (const k in c) {
+                const e = c[k];
+                if (snap.get(k) !== e || touched.has(k)) { if (e && typeof e === 'object') out.push({ s: cfg.id, o: 'c', k, e }); snap.set(k, e); }
+            }
+            for (const k of snap.keys()) if (!(k in c)) { out.push({ s: cfg.id, o: 'cx', k }); snap.delete(k); }
+            touched.clear();
+            return out;
+        }
         async function persist(unload = false) {
+            if (isLocalMode() && window.BooruPending) {
+                window.BooruPending.add(pendingRecords(), unload);
+                return;
+            }
             if (isLocalMode()) {
                 if (unload) postLocalCacheOnUnload(cfg.localFile, pack(cache()));
                 else await postLocalCache(cfg.localFile, () => pack(cache()));
@@ -1010,6 +1048,7 @@
                 Object.keys(window.unknownTagsCache).forEach(k => {
                     const e = window.unknownTagsCache[k];
                     if (e && e[cfg.unknownFlag] && !e[cfg.verifiedFlag]) {
+                        noteUnknown(cfg.id, k, false);
                         delete e[cfg.unknownFlag];
                         if (!Object.keys(e).some(x => x !== 'ts')) delete window.unknownTagsCache[k];
                         released++;
@@ -1038,7 +1077,7 @@
                     let n = 0;
                     Object.keys(disk).forEach(k => {
                         const d = disk[k], m = mem[k];
-                        if (d && typeof d === 'object' && (!m || stamp(d) > stamp(m))) { mem[k] = d; n++; indexAdd(k); }
+                        if (d && typeof d === 'object' && (!m || stamp(d) > stamp(m))) { mem[k] = d; if (snap) snap.set(k, d); n++; indexAdd(k); }
                     });
                     if (n) keepIndex();
                 });
@@ -1047,6 +1086,21 @@
                     const res = await fetch('/' + cfg.localFile + '?t=' + Date.now(), { cache: 'no-store' });
                     if (res.ok) json = await res.json();
                 } catch (e) {}
+
+                // Folded aliases -> one entry per alias in memory; "count 0, never confirmed" entries are dropped
+                // (memory only: the server does the same when it imports). Then the pending lines are applied on top.
+                unpack(json);
+                for (const key of Object.keys(json)) {
+                    const e = json[key];
+                    if (e && e.count === 0 && e.aliasChecked && !e.aliasTo && !e.wikiName) delete json[key];
+                }
+                if (window.BooruPending) {
+                    (await window.BooruPending.load()).forEach(r => {
+                        if (r.s !== cfg.id || !r.k) return;
+                        if (r.o === 'c' && r.e) json[r.k] = r.e; else if (r.o === 'cx') delete json[r.k];
+                    });
+                }
+                const saved = new Map(Object.entries(json));   // what is already saved: only what differs from it is sent later
 
                 // Dados antigos que ficaram no IndexedDB antes do modo local existir.
                 if (typeof window.getSetting === 'function') {
@@ -1058,17 +1112,6 @@
                     }
                 }
 
-                // Folded aliases (new on-disk format) -> one entry per alias in memory. Old flat files get rewritten folded.
-                const hadFlat = hasFlatAliases(json);
-                unpack(json);
-                if (hadFlat) needsSync = true;
-
-                // "count 0, sem alias, sem wikiName" nunca foi confirmado pela API:
-                // tira do cache para o próximo scan conferir de novo.
-                for (const key of Object.keys(json)) {
-                    const e = json[key];
-                    if (e && e.count === 0 && e.aliasChecked && !e.aliasTo && !e.wikiName) { delete json[key]; needsSync = true; }
-                }
 
                 // `wikiFull` used to be written inside this cache: move it to wiki_full.json so this file stays small.
                 if (window.WikiFull) {
@@ -1076,12 +1119,13 @@
                         const e = json[key];
                         if (e && e.wikiFull) {
                             window.WikiFull.set(cfg.id, key, e.wikiFull, e.wikiFullTs);
-                            delete e.wikiFull; delete e.wikiFullTs; needsSync = true;
+                            delete e.wikiFull; delete e.wikiFullTs; touched.add(key); needsSync = true;
                         }
                     }
                 }
 
                 window[cfg.cacheVar] = Object.assign(window[cfg.cacheVar] || {}, json);
+                snap = saved;
                 bump();
                 setTimeout(() => { try { searchIndex(); } catch (e) {} }, 1500);   // build the search index while idle, not on the first keystroke
                 if (needsSync) await persist();
@@ -1111,7 +1155,7 @@
                 if (e.hasWikiInfo && e.description && !window.WikiFull.has(cfg.id, key)) {
                     window.WikiFull.set(cfg.id, key, e.description, e.wikiTs || e.ts, false); moved++;
                 }
-                delete e.description; cleaned++;
+                delete e.description; touched.add(key); cleaned++;
             }
             if (cleaned) { bump(); await persist(); }
             return { moved, cleaned, ok: true };

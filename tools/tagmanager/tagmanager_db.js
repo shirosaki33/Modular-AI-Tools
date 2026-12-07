@@ -225,6 +225,7 @@ function loadSettingsToCache() {
 }
 
 window._persistSettingsCache = async function(isUnload = false) {
+    _quietSettingsDirty = false;      // a real save also writes the quiet bookkeeping
     if (isLocalhost) {
         const body = JSON.stringify({ file: 'local/user_config.json', data: window._settingsCache });
         if (isUnload) {
@@ -264,6 +265,21 @@ window.saveSetting = async function(id, value) {
     window._dirtySettingsKeys.add(id);
     scheduleSettingsPersist();
 };
+
+/* Bookkeeping that should not touch the disk by itself (notice counters, last folder opened): kept in memory and
+   written together with the next real save, or once when the page closes. */
+let _quietSettingsDirty = false;
+window.saveSettingQuiet = async function(id, value) {
+    await loadSettingsToCache();
+    if (!window._settingsLoadedSuccessfully) return;
+    if (JSON.stringify(window._settingsCache[id]) === JSON.stringify(value)) return;
+    window._settingsCache[id] = value;
+    window._dirtySettingsKeys.add(id);
+    _quietSettingsDirty = true;
+};
+window.addEventListener('pagehide', () => {
+    if (_quietSettingsDirty && !_settingsPersistTimer) { _quietSettingsDirty = false; window._persistSettingsCache(true); }
+});
 
 window.getSetting = async function(id, defaultValue) {
     await loadSettingsToCache();

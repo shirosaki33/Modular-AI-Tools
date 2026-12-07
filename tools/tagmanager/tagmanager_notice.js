@@ -397,11 +397,13 @@
         });
         return out;
     }
-    function scheduleSaveRules() {
+    // quiet = only counters / "seen" data changed: kept in memory, written with the next real save or when the page closes
+    function scheduleSaveRules(quiet) {
         clearTimeout(rulesTimer);
         rulesTimer = setTimeout(() => {
             rulesTimer = null;
-            if (typeof window.saveSetting === 'function') window.saveSetting(KEYS.rules, serializeRules());
+            const fn = quiet && typeof window.saveSettingQuiet === 'function' ? window.saveSettingQuiet : window.saveSetting;
+            if (typeof fn === 'function') fn(KEYS.rules, serializeRules());
         }, 1000);
     }
 
@@ -417,7 +419,7 @@
         if (!r.c) { r.s = String(sample).slice(0, 160); r.t = type; r.k = kind; }
         r.n = (r.n || 0) + 1;
         r.ts = Date.now();
-        scheduleSaveRules();
+        scheduleSaveRules(true);
         return r;
     }
 
@@ -1086,7 +1088,7 @@
             sticky.forEach(s => { s.shown = false; });
             reconcile();
             syncSettingsUI();
-            scheduleSaveRules();
+            scheduleSaveRules(true);
         } catch (e) { /* defaults */ }
     }
 

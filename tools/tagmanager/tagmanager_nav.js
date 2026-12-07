@@ -174,7 +174,10 @@
             const root = window.rootHandle;
             if (!root) return;
             const path = typeof window.tmCurrentFolderPath === 'function' ? window.tmCurrentFolderPath() : [];
-            if (typeof window.saveSetting === 'function') window.saveSetting(LAST_PATH_KEY, { name: root.name, path });
+            // a folder with images only (just browsing does not count), kept in memory until a real save or the page closes
+            if (!(window.imageFiles || (typeof imageFiles !== 'undefined' ? imageFiles : [])).length) return;
+            const save = typeof window.saveSettingQuiet === 'function' ? window.saveSettingQuiet : window.saveSetting;
+            if (typeof save === 'function') save(LAST_PATH_KEY, { name: root.name, path });
             let changed = true;
             if (_lastRootSaved) { try { changed = !(await _lastRootSaved.isSameEntry(root)); } catch (e) {} }
             if (changed && typeof window.saveHandle === 'function') {
