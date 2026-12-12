@@ -118,7 +118,7 @@ pre{max-height:300px;overflow:auto;font-size:11px;color:#777;white-space:pre-wra
   <div class="topbar-section right" id="topbar-right">
         <button id="civ-btn" onclick="runQueue(1)" title="Look up Civitai by hash. Only files that are not in the cache yet. Includes checkpoints (large files are hashed, which can take a while).">Check Civitai</button>
     <span style="position:relative"><button id="help-btn" title="Help">❓</button><div id="help-pop"><h4>About Model Evaluate</h4><ul>
-      <li>Reads <code>.safetensors</code> and <code>.ckpt</code> files: LoRAs, checkpoints <b>and diffusion models</b> (UNet/DiT only, like ComfyUI's <code>diffusion_models</code> folder). The sidebar splits the files into <b>Library - LoRA</b> and <b>Library - Checkpoints</b> (checkpoints, diffusion models and other non-LoRA files).</li>
+      <li>Reads <code>.safetensors</code>, <code>.sft</code>, <code>.gguf</code>, <code>.ckpt</code>, <code>.pt</code> and <code>.pth</code> files. <b>Library - LoRA</b> holds LoRA, LoCon and DoRA; <b>Library - Checkpoints</b> holds everything else: checkpoints, diffusion models, text encoders, VAE, ControlNet, upscalers, embeddings and more. The type comes from Civitai, the file header, or the folder and file name. Types and base models are only listed when found.</li>
       <li>Only the <strong>first</strong> Civitai image is saved next to the model as <code>name.preview.png</code> (or jpg/webp). The others are view-only.</li>
       <li>Opening a model rechecks Civitai so previews and author text stay up to date.</li>
       <li>Checkpoints and diffusion models are several GB: they are <b>not</b> hashed automatically. Click <b>Check Civitai</b> to hash them (it can take a while); opening one also checks it.</li>
@@ -140,11 +140,11 @@ pre{max-height:300px;overflow:auto;font-size:11px;color:#777;white-space:pre-wra
   </div>
 </div>
 <div id="bar">
-  <select id="fd" onchange="page=1;render()" title="Folders up to 5 levels deep. Picking a folder shows the models of its subfolders too."><option value="">All folders</option></select><button id="fdh" onclick="toggleFolderHide()" disabled title="Pick a folder first. Hidden folders (and their subfolders) disappear from All folders and from the category counts, but you can still open them from the folder list.">👁️ Hide folder</button><button id="fdg" onclick="goSel()" disabled title="Pick a folder first. Opens the selected folder in the file manager (localhost only).">📂 Go to</button>
+  <select id="fd" onchange="onFolder()" title="Folders up to 5 levels deep. Picking a folder shows the models of its subfolders too."><option value="">All folders</option></select><button id="fdh" onclick="toggleFolderHide()" disabled title="Pick a folder first. Hidden folders (and their subfolders) disappear from All folders and from the category counts, but you can still open them from the folder list.">👁️ Hide folder</button><button id="fdg" onclick="goSel()" disabled title="Pick a folder first. Opens the selected folder in the file manager (localhost only).">📂 Go to</button>
 
   <input type="text" id="q" placeholder="Filter by name…" oninput="page=1;debRender()">
-  <button onclick="asc=!asc;page=1;render()" title="Reverse order">⇅</button>
-  <select id="so" onchange="page=1;render()"><option value="name">Name</option><option value="size">Size</option><option value="date">Date</option><option value="base">Base</option></select>
+  <button onclick="asc=!asc;onSort()" title="Reverse order (newest / oldest, A–Z / Z–A...)">⇅</button>
+  <select id="so" onchange="onSort()"><option value="name">Name</option><option value="size">Size</option><option value="date">Date</option><option value="base">Base</option></select>
   <select id="gp" onchange="setGroup(this.value)" title="Split the grid into sections. The sort order above is applied inside each section."><option value="">No grouping</option><option value="base">Group by base model</option><option value="folder">Group by folder</option></select>
   <button onclick="rescan()" title="Rescan folders">↻</button>
 </div>
@@ -182,7 +182,7 @@ pre{max-height:300px;overflow:auto;font-size:11px;color:#777;white-space:pre-wra
 const $=id=>document.getElementById(id),esc=s=>window.escHtml(s??''),sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const fv=(m,k)=>{const v=findVal(m,k);return v&&v!=='None'&&v!=='null'?v:null};
 const API='https://civitai.com/api/v1/',CACHE_PATH='local/lora_evaluate_cache.json',CF='lora_evaluate_cache.json';
-const EXT=/\.(safetensors|ckpt)(\.disabled)?$/i,isOff=it=>/\.disabled$/i.test(it.name),base=n=>String(n||'').replace(/\.disabled$/i,''),GB15=1.5*1073741824;
+const EXT=/\.(safetensors|sft|gguf|ckpt|pt|pth)(\.disabled)?$/i,isOff=it=>/\.disabled$/i.test(it.name),base=n=>String(n||'').replace(/\.disabled$/i,''),GB15=1.5*1073741824;
 const PREV=['.preview.png','.preview.jpg','.preview.jpeg','.preview.webp','.png','.jpg','.jpeg','.webp'],SIZES=[25,50,75,100];
 const isLocal=['localhost','127.0.0.1','[::1]'].includes(location.hostname);
 let autoRC=true,roots=[],items=[],view=[],all=[],cat='All',cur=-1,asc=true,scale=1,tx=0,ty=0,gal=[],gi=0,page=1,per=100,busy=false,cache={},saveT,chain=Promise.resolve(),mode='none',favs=new Set(),hidden=new Set(),hiddenFolders=new Set(),shownFolders=new Set(),grp='',gcnt=new Map();
@@ -230,34 +230,73 @@ function rec(it){if(it._hash&&cache[it._hash])return cache[it._hash];if(it._miss
   if(h){it._hash=h[0];return h[1]}it._miss=stamp;return null}
 function ensure(it,h){stamp++;it._hash=h;const c=cache[h]||{};Object.assign(c,{fileName:base(it.name),size:it.file.size,path:base(it.path),root:it.root.name});return cache[h]=c}
 const st=it=>(rec(it)||{}).status||'';
-/* Type: what Civitai says wins; otherwise what the file header says (or a size guess for old cache entries / .ckpt). */
-const KT={checkpoint:'Checkpoint',lora:'LoRA',locon:'LoRA',dora:'LoRA',unet:'Diffusion model',diffusionmodel:'Diffusion model'};
-const isBig=k=>k==='Checkpoint'||k==='Diffusion model';
-const kindOf=it=>{const t=((rec(it)||{}).type||'').toLowerCase().replace(/[^a-z]/g,'');if(t)return KT[t]||'Other';return it.kind||guessKind(it.file.size)};
+/* Type: the Civitai model types plus the ComfyUI ones. Civitai wins, except where the file header is more precise.
+   A type only shows in the sidebar when at least one file of it was found. */
+const KINDS={Checkpoint:'Full checkpoints','Diffusion model':'Diffusion models','Text Encoder':'Text encoders','CLIP Vision':'CLIP vision',VAE:'VAE',ControlNet:'ControlNet','IP-Adapter':'IP-Adapter',Upscaler:'Upscalers',Embedding:'Embeddings',Hypernetwork:'Hypernetworks','Aesthetic Gradient':'Aesthetic gradients','Motion Module':'Motion modules',Detection:'Detection',Poses:'Poses',Wildcards:'Wildcards',Workflows:'Workflows',LoRA:'LoRA',LoCon:'LoCon / LyCORIS',DoRA:'DoRA',Other:'Other types'};
+const KT={checkpoint:'Checkpoint',lora:'LoRA',locon:'LoCon',dora:'DoRA',unet:'Diffusion model',diffusionmodel:'Diffusion model',textencoder:'Text Encoder',clipvision:'CLIP Vision',vae:'VAE',controlnet:'ControlNet',ipadapter:'IP-Adapter',upscaler:'Upscaler',textualinversion:'Embedding',hypernetwork:'Hypernetwork',aestheticgradient:'Aesthetic Gradient',motion:'Motion Module',motionmodule:'Motion Module',detection:'Detection',poses:'Poses',wildcards:'Wildcards',workflows:'Workflows'};
+const isLora=k=>k==='LoRA'||k==='LoCon'||k==='DoRA';
+const isBig=k=>k==='Checkpoint'||k==='Diffusion model'||k==='Text Encoder';
+const kindOf=it=>{const h=it.kind,t=((rec(it)||{}).type||'').toLowerCase().replace(/[^a-z]/g,'');if(!t)return h||guessKind(it.file.size);const k=KT[t]||'Other';
+  if(h&&(k==='Other'&&h!=='LoRA'&&h!=='Checkpoint'||k==='Checkpoint'&&(h==='Diffusion model'||h==='VAE'||h==='Text Encoder')||k==='LoRA'&&(h==='LoCon'||h==='DoRA')))return h;return k};
 const fmtSz=b=>b>=1073741824?(b/1073741824).toFixed(2)+' GB':Math.max(1,Math.round(b/1048576))+' MB';
-/* Two libraries: "Library - LoRA" | "Library - Checkpoints" (checkpoints + diffusion models + any other non-LoRA type) */
+/* Two libraries: "Library - LoRA" (LoRA, LoCon, DoRA) | "Library - Checkpoints" (checkpoints, diffusion models and every other type) */
 let lib='LoRA';try{lib=localStorage.getItem('modelEvalLib')==='Checkpoint'?'Checkpoint':'LoRA'}catch{}
-const libOf=it=>kindOf(it)==='LoRA'?'LoRA':'Checkpoint';
+const libOf=it=>isLora(kindOf(it))?'LoRA':'Checkpoint';
 const kOk=it=>libOf(it)===lib;
-const KLBL={Checkpoint:'Full checkpoints','Diffusion model':'Diffusion models',Other:'Other types'};
-const sub=it=>(isOff(it)?'⏸ Disabled · ':'')+(isBig(kindOf(it))?kindOf(it)+' · '+fmtSz(it.file.size):(trigger(it)||'—')+' · '+(dimAlpha(it.meta)||'—'));
+const sub=it=>(isOff(it)?'⏸ Disabled · ':'')+(!isLora(kindOf(it))?kindOf(it)+' · '+fmtSz(it.file.size):(trigger(it)||'—')+' · '+(dimAlpha(it.meta)||'—'));
 
 /* ---------- Leitura do .safetensors ---------- */
 const guessKind=sz=>sz>GB15?'Checkpoint':'LoRA';
-function kindFromHeader(h,meta,sz){let dm=false,full=false;
-  if(meta&&(meta.ss_network_module||meta.ss_network_dim||meta.ss_network_alpha))return'LoRA';
-  for(const k in h){if(k==='__metadata__')continue;
-    if(/lora_(down|up|A|B)\b|\.lora_|lora_unet|lora_te|\.lora\.|\.dora_scale$/.test(k))return'LoRA';
-    if(!full&&/^(first_stage_model\.|cond_stage_model\.|conditioner\.|vae\.|text_encoders?\.|decoder\.|encoder\.)/.test(k))full=true;
-    if(!dm&&/^(model\.diffusion_model\.|diffusion_model\.|double_blocks\.|single_blocks\.|joint_blocks\.|transformer_blocks\.|blocks\.|layers\.|transformer\.|img_in\.|final_layer\.|patch_embed|time_embed|input_blocks\.|down_blocks\.)/.test(k))dm=true}
+/* Folder names used by ComfyUI / A1111 (deepest folder wins): a hint for files whose header says nothing. */
+const DIRK=[[/^(loras?|lycoris)$/,'LoRA'],[/^(checkpoints?|stablediffusion)$/,'Checkpoint'],[/^(diffusionmodels?|unet)$/,'Diffusion model'],[/^(textencoders?|clip|t5)$/,'Text Encoder'],[/^clipvision$/,'CLIP Vision'],[/^(vae|vaeapprox)$/,'VAE'],[/^(controlnet|t2iadapter)$/,'ControlNet'],[/^ipadapter(plus)?$/,'IP-Adapter'],[/^(upscalemodels|upscalers?|esrgan|realesrgan|swinir)$/,'Upscaler'],[/^(embeddings?|textualinversion)$/,'Embedding'],[/^hypernetworks?$/,'Hypernetwork'],[/^(animatediff(models|motionlora)?|motionmodules?)$/,'Motion Module'],[/^(ultralytics|bbox|segm|sams|adetailer|yolo|detection)$/,'Detection']];
+const dirKind=p=>{for(const seg of String(p||'').split('/').reverse()){const n=seg.toLowerCase().replace(/[\s_.-]+/g,''),h=DIRK.find(([r])=>r.test(n));if(h)return h[1]}return''};
+/* Last resort for pickle files (.ckpt/.pt/.pth) and unknown headers: folder, then file name, then size. */
+function hintKind(f,dir){const d=dirKind(dir);if(d)return d;const n=base(f.name).toLowerCase();
+  if(/esrgan|upscal|ultrasharp|^\d+x[-_ ]/.test(n))return'Upscaler';
+  if(/yolo|^sam_(vit|hq)/.test(n))return'Detection';
+  if(/control_?net/.test(n))return'ControlNet';
+  if(/ip[-_]?adapter/.test(n))return'IP-Adapter';
+  if(/(^|[-_ .])(tae(sd|xl|f1)?|vae)([-_ .]|$)/.test(n))return'VAE';
+  if(/\.pt$/.test(n)&&f.size<2e6)return'Embedding';
+  return guessKind(f.size)}
+/* Returns '' when the header is not conclusive. */
+function kindFromHeader(h,meta){const K=Object.keys(h).filter(k=>k!=='__metadata__'),any=r=>K.some(k=>r.test(k));
+  const lora=meta&&(meta.ss_network_module||meta.ss_network_dim||meta.ss_network_alpha)||any(/lora_(down|up|A|B)\b|\.lora_|lora_unet|lora_te|\.lora\.|\.dora_scale$|\.hada_w|\.lokr_w/);
+  if(any(/lora_controlnet|^lora_control/))return'ControlNet';
+  if(lora){if(any(/dora_scale/))return'DoRA';
+    if(/lycoris/i.test(meta&&meta.ss_network_module||'')||any(/\.hada_w|\.lokr_w|(_|\.)(conv1|conv2|conv_in|conv_out|in_layers_2|out_layers_3)(\.|_)(lora|alpha)/))return'LoCon';
+    return'LoRA'}
+  if(!K.length)return'';
+  if(K.length<=4&&K.every(k=>/^(emb_params|clip_[lg]|t5xxl|string_to_param)/.test(k)))return'Embedding';
+  if(any(/^(control_model\.|input_hint_block\.|zero_convs\.|controlnet_|control_blocks\.)/))return'ControlNet';
+  if(any(/^(ip_adapter\.|image_proj\.)/))return'IP-Adapter';
+  if(any(/^conv_first\./)&&any(/^(body\.|RRDB_trunk|trunk_conv|layers\.\d+\.residual_group)/)||any(/^model\.\d+\.sub\.\d+\./))return'Upscaler';
+  const full=any(/^(first_stage_model\.|cond_stage_model\.|conditioner\.|vae\.|text_encoders?\.)/),
+    dm=any(/^(model\.diffusion_model\.|diffusion_model\.|double_blocks\.|single_blocks\.|joint_blocks\.|transformer_blocks\.|blocks\.|layers\.|transformer\.|img_in\.|final_layer\.|patch_embed|time_embed|input_blocks\.|down_blocks\.)/);
+  if(any(/motion_modules?\./)&&!full)return'Motion Module';
   /* Comfy "diffusion_models": only the UNet/DiT, no VAE or text encoder inside */
-  return dm?(full?'Checkpoint':'Diffusion model'):guessKind(sz)}
-/* [metadata, kind]. .ckpt (pickle) has no safetensors header: kind is guessed by size until Civitai says otherwise. */
-async function readInfo(f){try{const n=Number(new DataView(await f.slice(0,8).arrayBuffer()).getBigUint64(0,true));if(n<=0||n>2e8)return[{},guessKind(f.size)];
-  const h=JSON.parse(new TextDecoder().decode(await f.slice(8,8+n).arrayBuffer())),m=h.__metadata__,meta=m&&typeof m==='object'?m:{};return[meta,kindFromHeader(h,meta,f.size)]}catch{return[{},guessKind(f.size)]}}
+  if(dm)return full?'Checkpoint':'Diffusion model';
+  if(any(/^(text_model\.|text_encoders?\.|encoder\.block\.|model\.layers\.|transformer\.text_model\.|shared\.weight$|language_model\.)/))return'Text Encoder';
+  if(any(/^(vision_model\.|visual\.)/))return'CLIP Vision';
+  if(K.every(k=>/^((first_stage_model|vae)\.)?(encoder|decoder|quant_conv|post_quant_conv|conv1|conv2|bn|taesd|latents?_)/.test(k)))return'VAE';
+  return''}
+/* GGUF: general.architecture tells a text encoder from a diffusion model. */
+async function ggufInfo(f,dir){const t=new TextDecoder('latin1').decode(await f.slice(0,65536).arrayBuffer()),key='general.architecture',i=t.indexOf(key);let arch='';
+  if(i>0){const p=i+key.length+4,len=t.charCodeAt(p)&255;arch=t.substr(p+8,len)}
+  const kind=/^(t5|t5encoder|llama|qwen2|qwen2vl|qwen3|qwen3vl|gemma\d*|clip|mistral\d*)$/.test(arch)?'Text Encoder':arch?'Diffusion model':hintKind(f,dir);
+  return[arch?{'modelspec.architecture':arch}:{},kind]}
+/* [metadata, kind]. .ckpt/.pt/.pth (pickle) have no readable header: kind comes from hints until Civitai says otherwise. */
+async function readInfo(f,dir){try{const b=await f.slice(0,8).arrayBuffer();if(new TextDecoder().decode(b.slice(0,4))==='GGUF')return await ggufInfo(f,dir);
+  const n=Number(new DataView(b).getBigUint64(0,true));if(n<=0||n>2e8)return[{},hintKind(f,dir)];
+  const h=JSON.parse(new TextDecoder().decode(await f.slice(8,8+n).arrayBuffer())),m=h.__metadata__,meta=m&&typeof m==='object'?m:{};return[meta,kindFromHeader(h,meta)||hintKind(f,dir)]}catch{return[{},hintKind(f,dir)]}}
 const readHeader=async f=>(await readInfo(f))[0];
-const CLS=[[/z\s*image|zimage/,'Z-Image'],[/krea/,'Krea'],[/qwen/,'Qwen'],[/flux\s*2|flux\.2|flux2/,'Flux 2'],[/flux/,'Flux'],[/anima/,'Anima'],[/noob/,'NoobAI'],[/illustrious|ilxl/,'Illustrious'],[/pony/,'Pony'],[/sd\s*3|sd3|stable\s*diffusion\s*3/,'SD 3'],[/sdxl|stable\s*diffusion\s*xl|\bxl\b/,'SDXL'],[/1\.5|sd\s*1|sd1|v1[- ]?5|sd15/,'SD 1.5'],[/chroma/,'Chroma'],[/hidream/,'HiDream'],[/wan\s*video|\bwan\b/,'Wan']];
-function classify(it){const c=rec(it)||{},t=[c.base,fv(it.meta,['ss_base_model_version','modelspec.architecture','ss_sd_model_name','base_model','sd_model_name','modelspec.base','lora_base_model']),it.name].join(' ').toLowerCase().replace(/[_-]+/g,' ');return(CLS.find(([r])=>r.test(t))||[,'Other'])[1]}
+/* Base model families (Civitai names). Order matters: the more specific rule comes first. */
+const CLS=[[/z\s*image|zimage/,'Z-Image'],[/flux(\s*\.?\s*1)?\s*krea/,'Flux'],[/krea/,'Krea'],[/qwen/,'Qwen'],[/flux\s*\.?\s*3/,'Flux 3'],[/flux\s*\.?\s*2/,'Flux 2'],[/flux/,'Flux'],[/anima(?![ltg])/,'Anima'],[/noob/,'NoobAI'],[/illustrious|ilxl/,'Illustrious'],[/pony\s*v?7/,'Pony V7'],[/pony/,'Pony'],[/sd\s*3|stable\s*diffusion\s*v?3/,'SD 3'],[/sdxl|stable\s*diffusion\s*xl|\bxl\b/,'SDXL'],[/\bsd\s*v?2(\.[01])?\b|stable\s*diffusion\s*v?2/,'SD 2'],[/1\.5|sd\s*1|sd1|v1[- ]?5|sd15|sd\s*v1/,'SD 1.5'],[/chroma/,'Chroma'],[/hidream/,'HiDream'],[/wan\s*(video|image|2\.\d)|\bwan\b/,'Wan'],[/hunyuan\s*video|hyvid/,'Hunyuan Video'],[/hunyuan/,'Hunyuan'],[/ltxv|ltx\s*video|\bltx\b/,'LTXV'],[/cog\s*video/,'CogVideoX'],[/aura\s*flow|\baura\b/,'AuraFlow'],[/pix\s*art/,'PixArt'],[/stable\s*cascade/,'Stable Cascade']];
+/* Words that are also common names: only trusted in Civitai data and metadata, never in the file name. */
+const CLSM=[[/lumina/,'Lumina'],[/kolors/,'Kolors'],[/\bernie/,'Ernie'],[/ideogram/,'Ideogram'],[/mochi/,'Mochi'],[/\bsvd\b|stable\s*video/,'SVD'],[/playground/,'Playground'],[/ace\s*(step|audio)/,'ACE Audio'],[/mage\s*flow/,'MageFlow'],[/boogu/,'Boogu'],[/^lens\b/,'Lens']];
+function classify(it){const c=rec(it)||{},low=x=>String(x||'').toLowerCase().replace(/[_-]+/g,' '),find=(t,l)=>(l.find(([r])=>r.test(t))||[])[1],
+  civ=low(c.base),meta=low(fv(it.meta,['ss_base_model_version','modelspec.architecture','ss_sd_model_name','base_model','sd_model_name','modelspec.base','lora_base_model'])),ALL=[...CLS,...CLSM];
+  return find(civ,ALL)||find(meta,ALL)||find(low(it.name),CLS)||'Other'}
 const dimAlpha=m=>{const a=fv(m,['ss_network_dim','network_dim','lora_rank','rank','dim']),b=fv(m,['ss_network_alpha','network_alpha','alpha']);return a&&b?a+'/'+b:a||b||''};
 const trigger=it=>{const c=rec(it);return c&&c.trained&&c.trained[0]||fv(it.meta,['activation_text','activation_tag','trigger_word','trigger_phrase','trigger'])||''};
 const MAXD=5;   /* folder tree depth: library folder + 4 subfolder levels; deeper models belong to their 5th-level folder */
@@ -281,19 +320,19 @@ async function scan(root,known){const out=[];
       out.push({root,dir,name:e.name,rel,path,file,previewName:pv?pv.name:null,key:path+'|'+file.size+'|'+file.lastModified,url,meta:{},cls:'Other'})}}
   await walk(root.handle,'',0);
   for(const it of out){const k=known&&known.get(it.key);if(k&&k.k){it.raw=k.r;it._trim=k.t;it.kind=k.k;it.meta=expandMeta(it.raw);continue}
-    const[r,kd]=await readInfo(it.file),[tr,t]=trimRaw(r);it.raw=r;it.kind=kd;it.meta=expandMeta(r);if(t)it._slim=tr}return out}
+    const[r,kd]=await readInfo(it.file,root.name+'/'+it.rel),[tr,t]=trimRaw(r);it.raw=r;it.kind=kd;it.meta=expandMeta(r);if(t)it._slim=tr}return out}
 /* ---------- Saved scan (localhost only): local/lora_scan_cache.json ---------- */
 const SCAN_PATH='local/lora_scan_cache.json';
 async function loadScan(){if(!isLocal)return null;try{const r=await fetch('/'+SCAN_PATH+'?t='+Date.now(),{cache:'no-store'});if(!r.ok||!(r.headers.get('content-type')||'').includes('json'))return null;
   const j=await r.json();return j&&j.v===1&&j.roots&&typeof j.roots==='object'?j:null}catch{return null}}
 function saveScan(){if(!isLocal)return;const o={v:1,savedAt:Date.now(),roots:{}};
   for(const it of items){if(!it.root||!it.root.handle||!it.file||it.file._stub&&!it.file.size)continue;const[r,t]=it._slim?[it._slim,1]:it._trim?[it.raw,1]:trimRaw(it.raw);
-    (o.roots[it.root.name]=o.roots[it.root.name]||[]).push([it.rel,it.name,it.file.size,it.file.lastModified,it.previewName||'',r,t,it.kind||'',2])}
+    (o.roots[it.root.name]=o.roots[it.root.name]||[]).push([it.rel,it.name,it.file.size,it.file.lastModified,it.previewName||'',r,t,it.kind||'',3])}
   fetch('/api/save_local_cache',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({file:SCAN_PATH,data:o})}).catch(()=>{})}
-const knownOf=(sc,name)=>{const m=new Map();for(const a of(sc&&sc.roots&&sc.roots[name])||[]){const p=(a[0]?a[0]+'/':'')+a[1];m.set(p+'|'+a[2]+'|'+a[3],{r:a[5]||{},t:a[6]||0,k:a[8]===2?a[7]||'':''})}return m};
+const knownOf=(sc,name)=>{const m=new Map();for(const a of(sc&&sc.roots&&sc.roots[name])||[]){const p=(a[0]?a[0]+'/':'')+a[1];m.set(p+'|'+a[2]+'|'+a[3],{r:a[5]||{},t:a[6]||0,k:a[8]===3?a[7]||'':''})}return m};
 function stubsFrom(sc,r){const out=[];for(const a of(sc.roots[r.name])||[]){const rel=a[0],name=a[1],path=(rel?rel+'/':'')+name;let url=null;
   if(a[4]){url='lazy:'+r.name+'|'+path+'|'+a[4];lazyPv.set(url,{root:r,rel,pv:a[4]})}
-  const raw=a[5]||{};out.push({root:r,dir:null,name,rel,path,file:{_stub:1,name,size:a[2],lastModified:a[3]},previewName:a[4]||null,key:path+'|'+a[2]+'|'+a[3],url,raw,_trim:a[6]||0,kind:a[8]===2?a[7]||'':'',meta:expandMeta(raw),cls:'Other'})}return out}
+  const raw=a[5]||{};out.push({root:r,dir:null,name,rel,path,file:{_stub:1,name,size:a[2],lastModified:a[3]},previewName:a[4]||null,key:path+'|'+a[2]+'|'+a[3],url,raw,_trim:a[6]||0,kind:a[8]>=2?a[7]||'':'',meta:expandMeta(raw),cls:'Other'})}return out}
 async function scanAll(fromSaved){const sc=fromSaved?null:await loadScan();
   if(!fromSaved){window.ThumbLoader&&ThumbLoader.clear();items.forEach(i=>i.url&&i.url.startsWith('blob:')&&URL.revokeObjectURL(i.url));items=[];page=1}
   await loadFs();const fresh=[];
@@ -307,7 +346,7 @@ async function scanAll(fromSaved){const sc=fromSaved?null:await loadScan();
   await syncPrev();await runQueue()}
 const rescan=()=>{$('fl').textContent='Reading folders…';return scanAll()};
 async function addFolder(){try{const h=await showDirectoryPicker({mode:'readwrite'});await idbOp('h',s=>s.put(h,h.name),1);{const ex=roots.find(r=>r.name===h.name);ex?ex.handle=h:roots.push({name:h.name,handle:h})}/* same name: the NEW folder replaces the old one (before, the old handle stayed in use) */$('fl').textContent='Reading '+h.name+'…';await scanAll()}catch(e){e.name!=='AbortError'&&alert('Could not open the folder: '+e.message)}}
-async function addFiles(){try{const hs=await showOpenFilePicker({multiple:true,types:[{description:'Models',accept:{'application/octet-stream':['.safetensors','.ckpt']}}]});
+async function addFiles(){try{const hs=await showOpenFilePicker({multiple:true,types:[{description:'Models',accept:{'application/octet-stream':['.safetensors','.sft','.gguf','.ckpt','.pt','.pth']}}]});
   let r=roots.find(x=>!x.handle);if(!r)roots.push(r={name:'(loose files)',handle:null,loose:[]});
   for(const h of hs){const file=await h.getFile(),[raw,kind]=await readInfo(file);r.loose.push({root:r,dir:null,name:file.name,rel:'',path:file.name,file,previewName:null,key:file.name+'|'+file.size+'|'+file.lastModified,url:null,raw,kind,meta:expandMeta(raw),cls:'Other'})}
   await scanAll()}catch(e){e.name!=='AbortError'&&alert('Error: '+e.message)}}
@@ -338,7 +377,7 @@ async function checkOne(it){let h=it._hash,v=null;
   const c=ensure(it,h);save();
   if(v){apply(c,v);await fillModel(c);await ensurePrev(it)}else{c.status='notfound';c.images=[]}
   c.checkedAt=Date.now();cache[h]=slim(c);it.cls=classify(it);save();return true}
-async function runQueue(manual){if(busy)return;const un=items.filter(i=>!st(i)),t=manual?un:un.filter(i=>!isBig(kindOf(i))),skip=un.length-t.length;
+async function runQueue(manual){if(busy)return;const un=items.filter(i=>!st(i)),t=manual?un:un.filter(i=>!isBig(kindOf(i))&&i.file.size<=GB15),skip=un.length-t.length;
   if(!t.length){$('fr').textContent=skip?skip+' large model'+(skip===1?'':'s')+' not checked yet. Click Check Civitai to hash them (large files take a while).':manual?'Everything is already cached.':'';return}
   busy=true;let bad=false;
   for(let i=0;i<t.length;i++){$('fr').textContent='Civitai: '+(i+1)+'/'+t.length+'…';try{await checkOne(t[i])}catch{bad=true;break}updCard(t[i]);await sleep(250)}
@@ -355,13 +394,13 @@ async function manualSearch(){const h=$('mh').value.trim().toLowerCase(),it=view
   $('mh')&&($('mh').disabled=false)}
 
 /* ---------- Lista ---------- */
-const CATS=['All','Illustrious','Pony','Anima','NoobAI','SDXL','SD 1.5','SD 3','Flux','Flux 2','Z-Image','Krea','Qwen','Chroma','HiDream','Wan','Other','Outdated','Local only','Not found','Disabled'];
+const CATS=['All','Illustrious','Pony','Pony V7','Anima','NoobAI','SDXL','SD 1.5','SD 2','SD 3','Stable Cascade','Flux','Flux 2','Flux 3','Z-Image','Krea','Qwen','Chroma','HiDream','AuraFlow','Lumina','PixArt','Kolors','Hunyuan','Ernie','Ideogram','MageFlow','Boogu','Lens','Playground','Wan','Hunyuan Video','LTXV','CogVideoX','Mochi','SVD','ACE Audio','Other','Outdated','Local only','Not found','Disabled'];
 const inCatRaw=(it,k)=>{const s=st(it);return k.startsWith('k:')?kindOf(it)===k.slice(2):k==='Disabled'?isOff(it):k==='Favorites'?isFav(it):k==='Outdated'?s==='outdated':k==='Not found'?s==='notfound':k==='Local only'?!s:k.startsWith('c:')?!!(window.ccHas&&ccHas(it,k.slice(2))):it.cls===k};
 const inCat=(it,k)=>{if(k!=='All')return inCatRaw(it,k);for(const h of hidden)if(inCatRaw(it,h))return false;return true};
 function counts(cc){const c={},add=k=>c[k]=(c[k]||0)+1;
-  const noF=!$('fd').value;for(const it of items){if(!kOk(it)||noF&&isFH(it))continue;const s=st(it);inCat(it,'All')&&add('All');add(it.cls);s==='outdated'&&add('Outdated');s==='notfound'&&add('Not found');isOff(it)&&add('Disabled');!s&&add('Local only');isFav(it)&&add('Favorites');lib==='Checkpoint'&&add('k:'+kindOf(it));for(const k of cc)inCatRaw(it,k)&&add(k)}
+  const noF=!$('fd').value;for(const it of items){if(!kOk(it)||noF&&isFH(it))continue;const s=st(it);inCat(it,'All')&&add('All');add(it.cls);s==='outdated'&&add('Outdated');s==='notfound'&&add('Not found');isOff(it)&&add('Disabled');!s&&add('Local only');isFav(it)&&add('Favorites');add('k:'+kindOf(it));for(const k of cc)inCatRaw(it,k)&&add(k)}
   return c}
-const catLabel=k=>k.startsWith('c:')?k.slice(2):k.startsWith('k:')?KLBL[k.slice(2)]||k.slice(2):k;
+const catLabel=k=>k.startsWith('c:')?k.slice(2):k.startsWith('k:')?KINDS[k.slice(2)]||k.slice(2):k;
 /* The most specific rule wins: hiding a folder hides its subfolders, unless a subfolder was explicitly shown again (shownFolders). */
 const fHid=f=>{let best='',v=false;for(const h of hiddenFolders)if((f===h||f.startsWith(h+'/'))&&h.length>=best.length){best=h;v=true}for(const h of shownFolders)if((f===h||f.startsWith(h+'/'))&&h.length>best.length){best=h;v=false}return v};
 const isFH=it=>fHid(folderOf(it));
@@ -373,9 +412,8 @@ function folders(){const cnt=new Map();for(const it of items){const p=folderOf(i
 function fdUi(){const b=$('fdh');if(!b)return;const f=$('fd').value,h=!!f&&fHid(f);$('fd').title=f?f:'Folders up to 5 levels deep. Picking a folder shows the models of its subfolders too.';const g=$('fdg');if(g){g.disabled=!f;g.title=f?'Open "'+f+'" in the file manager (localhost only)':'Pick a folder first. Opens the selected folder in the file manager (localhost only).'}b.disabled=!f;b.textContent=h?'🙈 Show folder':'👁️ Hide folder';
   b.title=!f?'Pick a folder first. Hidden folders (and their subfolders) disappear from All folders and from the category counts, but you can still open them from the folder list. A subfolder of a hidden folder can be shown again on its own.':h?'Show this folder again in All folders'+(hiddenFolders.has(f)?'':' (only this folder and its subfolders; the parent stays hidden)'):'Hide this folder (and its subfolders) from All folders'}
 function toggleFolderHide(){const f=$('fd').value;if(!f)return;
-  if(fHid(f)){hiddenFolders.delete(f);if(fHid(f))shownFolders.add(f)}      /* still hidden by a parent: add an exception for this folder */
-  else{shownFolders.delete(f);hiddenFolders.add(f);$('fd').value=''}
-  savePrefs();page=1;folders();render()}
+  if(fHid(f)){hiddenFolders.delete(f);if(fHid(f))shownFolders.add(f);savePrefs();page=1;folders();render()}      /* still hidden by a parent: add an exception for this folder */
+  else viewChange(()=>{shownFolders.delete(f);hiddenFolders.add(f);savePrefs();$('fd').value='';folders()})}
 /* grouping of the grid: sections by base model or by folder */
 const gKey=it=>grp==='base'?it.cls:grp==='folder'?folderOf(it):'';
 const gCmp=(a,b)=>{if(!grp)return 0;const x=gKey(a),y=gKey(b);if(grp==='base'&&(x==='Other')!==(y==='Other'))return x==='Other'?1:-1;return x.localeCompare(y)};
@@ -384,21 +422,21 @@ try{grp=localStorage.getItem('modelEvalGroup')||'';if(!['base','folder'].include
 $('gp').value=grp;
 function libBar(){const n={LoRA:0,Checkpoint:0};for(const it of items)n[libOf(it)]++;
   document.querySelectorAll('#lib button').forEach(b=>{b.classList.toggle('on',b.dataset.lib===lib);b.querySelector('i').textContent=n[b.dataset.lib]})}
-function setLib(l){if(l===lib)return;lib=l;try{localStorage.setItem('modelEvalLib',l)}catch{}cat='All';page=1;$('grid').scrollTop=0;render()}
+function setLib(l){if(l===lib)return;viewChange(()=>{lib=l;try{localStorage.setItem('modelEvalLib',l)}catch{}cat='All'})}
 $('lib').onclick=e=>{const b=e.target.closest('[data-lib]');b&&setLib(b.dataset.lib)};
 function renderCats(){libBar();const cc=window.ccKeys?ccKeys():[],cnt=counts(cc),n=k=>cnt[k]||0,
   hid=[...CATS.filter(k=>k!=='All'),...cc].filter(k=>hidden.has(k)),mine=cc.filter(k=>!hidden.has(k)),
   row=(k,d)=>`<div class="cat${k===cat?' on':''}${d?' dim':''}" data-k="${esc(k)}"><span>${esc(catLabel(k))}</span><span class="rt"><i>${n(k)}</i>${k==='All'?'':`<span class="hide" data-hide="${esc(k)}" title="Hide / show">${d?'🙈':'👁️'}</span>`}</span></div>`;
-  const kr=lib==='Checkpoint'?['Checkpoint','Diffusion model','Other'].filter(x=>n('k:'+x)||cat==='k:'+x):[];
+  const kr=Object.keys(KINDS).filter(x=>n('k:'+x)||cat==='k:'+x),showK=kr.length>1||cat.startsWith('k:')||kr.length===1&&kr[0]!==(lib==='LoRA'?'LoRA':'Checkpoint');
   $('cats').innerHTML=`<h6>FAVORITES</h6><div class="cat${cat==='Favorites'?' on':''}" data-k="Favorites"><span>★ Favorites</span><i>${n('Favorites')}</i></div>`
-    +(kr.length>1||cat.startsWith('k:')?'<h6>TYPE</h6>'+kr.map(x=>`<div class="cat${cat==='k:'+x?' on':''}" data-k="k:${esc(x)}"><span>${esc(KLBL[x])}</span><i>${n('k:'+x)}</i></div>`).join(''):'')
+    +(showK?'<h6>TYPE</h6>'+kr.map(x=>`<div class="cat${cat==='k:'+x?' on':''}" data-k="k:${esc(x)}"><span>${esc(KINDS[x])}</span><i>${n('k:'+x)}</i></div>`).join(''):'')
     +`<h6>${lib==='LoRA'?'LIBRARY - LORA':'LIBRARY - CHECKPOINTS'}</h6>`
     +CATS.filter(k=>k==='All'||(!hidden.has(k)&&(n(k)||k===cat))).map(k=>row(k)).join('')
     +(mine.length?'<h6>CUSTOM</h6>'+mine.map(k=>row(k)).join(''):'')
     +(hid.length?'<h6>HIDDEN</h6>'+hid.map(k=>row(k,1)).join(''):'')}
 $('cats').onclick=e=>{const h=e.target.closest('[data-hide]');
   if(h){const k=h.dataset.hide;hidden.has(k)?hidden.delete(k):hidden.add(k);savePrefs();renderCats();return}
-  const d=e.target.closest('.cat');if(d){cat=d.dataset.k;page=1;render()}};
+  const d=e.target.closest('.cat');if(d)viewChange(()=>{cat=d.dataset.k})};
 function filtered(){const q=$('q').value.toLowerCase().trim(),f=$('fd').value,
   cmp={name:(a,b)=>a.name.localeCompare(b.name),size:(a,b)=>a.file.size-b.file.size,date:(a,b)=>a.file.lastModified-b.file.lastModified,base:(a,b)=>a.cls.localeCompare(b.cls)||a.name.localeCompare(b.name)}[$('so').value],
   a=items.filter(it=>kOk(it)&&inCat(it,cat)&&(!q||it.name.toLowerCase().includes(q))&&(f?inF(it,f):!isFH(it))).sort((x,y)=>gCmp(x,y)||(asc?1:-1)*cmp(x,y));
@@ -407,27 +445,29 @@ function pager(){const t=all.length,n=Math.max(1,Math.ceil(t/per));$('pager').st
   page=Math.min(n,Math.max(1,page));$('pginfo').textContent=`Page ${page} of ${n} · ${t} items`;$('pgsize').textContent=per+' / page';$('pgprev').disabled=page<=1;$('pgnext').disabled=page>=n}
 const changePage=d=>{page+=d;$('grid').scrollTop=0;render()};
 const togglePer=()=>{per=SIZES[(SIZES.indexOf(per)+1)%SIZES.length];page=1;$('grid').scrollTop=0;render()};
-const empty=()=>`<div id="empty"><strong>${items.length?'No models in this filter.':'No folder loaded.'}</strong><p>${items.length?'Try another category, folder, or name.':'Click <b>Add folder</b> and choose the directory with your .safetensors / .ckpt files (Chrome or Edge, desktop). Civitai data is cached in <code>local/lora_evaluate_cache.json</code> on localhost, or in the library folder when opened from <code>file://</code>.'}</p></div>`;
+const empty=()=>`<div id="empty"><strong>${items.length?'No models in this filter.':'No folder loaded.'}</strong><p>${items.length?'Try another category, folder, or name.':'Click <b>Add folder</b> and choose the directory with your model files (.safetensors, .gguf, .ckpt, .pt…) (Chrome or Edge, desktop). Civitai data is cached in <code>local/lora_evaluate_cache.json</code> on localhost, or in the library folder when opened from <code>file://</code>.'}</p></div>`;
 const card=(it,i)=>`<div class="card${isOff(it)?' off':''}" data-i="${i}" data-k="${esc(it.key)}"><button class="star${isFav(it)?' on':''}" data-star="${i}" title="Favorite">★</button><span class="tg"><span class="dot ${st(it)}"></span>${esc(it.cls)}</span>${it.url?`<img alt="" data-thumb="${esc(it.url)}">`:'<div class="ph"></div>'}<div class="nm" title="${esc(it.name)}">${esc(it.name.replace(EXT,''))}</div><div class="sb">${esc(sub(it))}</div></div>`;
 /* ---------- Dynamic page change (infinite scroll): previous + current + next page stay in the DOM ---------- */
-let dyn=true,wS=0,wE=0,focusIdx=-1,dynRAF=null;
+let dyn=true,wS=0,wE=0,focusIdx=-1,focusStart=false,dynRAF=null;
 try{dyn=localStorage.getItem('loraEvalDynamic')!=='0'}catch{}
 $('dyn').checked=dyn;
-const flTxt=s=>{const n=items.filter(i=>isBig(kindOf(i))).length;return`${items.length} model${items.length===1?'':'s'}${n?` (${items.length-n} LoRA/other · ${n} checkpoint/diffusion)`:''}${roots.length?' · '+roots.map(r=>r.name).join(' · '):''} · showing ${all.length?`${s+1}–${s+view.length} / ${all.length}`:0} · ${cacheLabel()}`};
+const flTxt=s=>{const n=items.filter(i=>!isLora(kindOf(i))).length;return`${items.length} model${items.length===1?'':'s'}${n?` (${items.length-n} LoRA · ${n} other models)`:''}${roots.length?' · '+roots.map(r=>r.name).join(' · '):''} · showing ${all.length?`${s+1}–${s+view.length} / ${all.length}`:0} · ${cacheLabel()}`};
 function win(){const n=Math.max(1,Math.ceil(all.length/per)),lo=dyn?Math.max(1,page-1):page,hi=dyn?Math.min(n,page+1):page;return[(lo-1)*per,Math.min(all.length,hi*per)]}
 const ghHtml=(i,cont)=>{const k=gKey(all[i]);return`<div class="gh" data-gh="${i}"><span>${esc(k)}${cont?' (cont.)':''}</span><i>${gcnt.get(k)||0} model${gcnt.get(k)===1?'':'s'}</i></div>`};
 function cardsHtml(a,b,first){let h='';for(let i=a;i<b;i++){if(grp&&all[i]){const bd=i===0||gKey(all[i])!==gKey(all[i-1]);if(bd||first&&i===a)h+=ghHtml(i,!bd)}h+=card(all[i],i)}return h}
 const blkRoot=()=>{const g=$('grid');window.ThumbLoader&&ThumbLoader.blocks&&ThumbLoader.blocks(g,{size:()=>per});return g};   /* preview blocks: 1 block = 1 page of the page-size button */
 function cardNodes(a,b){const t=document.createElement('div');t.innerHTML=cardsHtml(a,b);TLscan(t,{root:blkRoot()});return[...t.children]}
-function render(){all=filtered();fdUi();pager();const s=(page-1)*per;view=all.slice(s,s+per);renderCats();
+function render(){all=filtered();
+  if(fvBoot&&all.length){fvBoot=false;curKey=vk();if(fvApply(curKey))all=filtered()}   /* first render with models: reopen with the sort saved for this view (always from the top) */
+  fdUi();pager();const s=(page-1)*per;view=all.slice(s,s+per);renderCats();
   const[a,b]=win();wS=a;wE=b;const g=$('grid');
   g.innerHTML=view.length?'':empty();g.scrollTop=0;
   if(view.length){const t=document.createElement('div');t.innerHTML=cardsHtml(a,b,1);g.append(...t.children);
     TLscan(g,{root:blkRoot()});
-    const tgt=focusIdx>=0?focusIdx:s;                         // back from the detail: show the opened card; otherwise start of the page
+    const tgt=focusIdx>=0?focusIdx:s;     /* focusStart: coming from a folder switch, put the saved card at the top */                         // back from the detail: show the opened card; otherwise start of the page
     const c=tgt>a||focusIdx>=0?g.querySelector(`.card[data-i="${tgt}"]`):null;
-    if(c){if(focusIdx>=0)c.scrollIntoView({block:'center'});else{const h=c.previousElementSibling,t=h&&h.classList.contains('gh')?h:c;g.scrollTop+=t.getBoundingClientRect().top-g.getBoundingClientRect().top}}}
-  focusIdx=-1;
+    if(c){if(focusIdx>=0&&!focusStart)c.scrollIntoView({block:'center'});else{const h=c.previousElementSibling,t=h&&h.classList.contains('gh')?h:c;g.scrollTop+=t.getBoundingClientRect().top-g.getBoundingClientRect().top}}}
+  focusIdx=-1;focusStart=false;
   $('fl').textContent=flTxt(s);window.ccAfter&&ccAfter()}
 function firstCard(g){const top=g.getBoundingClientRect().top+1;for(const c of g.children){if(c.classList.contains('card')&&c.getBoundingClientRect().bottom>top)return c}return null}
 function dropCards(from,to){$('grid').querySelectorAll('.card,.gh').forEach(c=>{const i=+(c.dataset.i??c.dataset.gh);if(i>=from&&i<to){c.remove()}})}
@@ -496,16 +536,16 @@ function showDetail(i,keep){
   $('ddesc').innerHTML=hasDesc?`<div class="box"><h3>Author text</h3>${has(vd)?`<label class="lb">Version notes</label><div class="cd">${vd}</div>`:''}${has(md)?`<label class="lb">Model description</label><div class="cd">${md}</div>`:''}</div>`:'';
 
   // Model info (sem Training tool e Downloads)
-  const fav=isFav(it),isCk=isBig(kindOf(it)),tw=c.trained||[],
+  const fav=isFav(it),isCk=!isLora(kindOf(it)),tw=c.trained||[],
   link=c.modelId?`<a href="https://civitai.com/models/${c.modelId}${c.versionId?'?modelVersionId='+c.versionId:''}" target="_blank" rel="noopener">Civitai ↗</a>`:'',
   info=[['Creator',c.creator||fv(m,['modelspec.author','ss_creator','creator','author','ss_author','model_author'])],['Version',c.version],
-    ['Base model',c.base||fv(m,['ss_sd_model_name','ss_base_model_version','base_model','lora_base_model','modelspec.architecture'])],['Type',c.type||fv(m,['lora_base_model'])],
+    ['Base model',c.base||fv(m,['ss_sd_model_name','ss_base_model_version','base_model','lora_base_model','modelspec.architecture'])],['Type',kindOf(it)],
     ...(isCk?[['Size',fmtSz(it.file.size)],['Format',(it.name.match(/\.(\w+)$/)||[])[1]]]:[['Dim / rank',dimAlpha(m)||fv(m,['lora_rank','rank'])],['Steps',fv(m,['ss_max_train_steps','ss_steps','training_steps','max_train_steps'])]])];
   $('dr').innerHTML=`
   <div><div class="hd"><h2>${esc(c.name||it.name.replace(EXT,''))}</h2><div class="hr"><button class="fb${fav?' on':''}" onclick="toggleFav(view[cur],event)">${fav?'★ Favorited':'☆ Favorite'}</button>${link}</div></div><div class="fn">${esc(it.path)}</div></div>
   <div class="pill ${s}">${LABEL[s]||LABEL['']}${s==='outdated'&&c.latest?': '+esc(c.latest):''}</div>
   ${isLocal?actHtml(it):''}
-  <div class="box"><h3>Model info<span class="bdg">${esc(String(c.type||(isCk?kindOf(it):'LoRA')).toUpperCase())}</span></h3>
+  <div class="box"><h3>Model info<span class="bdg">${esc(String(kindOf(it)).toUpperCase())}</span></h3>
     <div class="kv">${info.map(([l,v])=>`<div><label>${l}</label><span>${esc(v||'—')}</span></div>`).join('')}<div class="f"><label>Hash</label><span class="mono">${esc(it._hash||'not hashed yet')}</span></div></div>
     <div class="mrow"><input type="text" id="mh" placeholder="Look up a hash manually"><button class="pri" onclick="manualSearch()">Search</button></div>
     <div class="mrow"><button onclick="recheck()" style="flex:1">Recheck this model</button></div></div>
@@ -590,8 +630,21 @@ document.addEventListener('click',e=>$('help-pop').contains(e.target)||$('help-p
 
 $('arc').onchange=ev=>{autoRC=ev.target.checked;idbOp('kv',s=>s.put(autoRC,'autoRecheck'),1).catch(()=>{})};
 
+/* ---------- View memory: sort (newest/oldest...) per library + category + folder. Scroll is NOT remembered: every view opens at the top ---------- */
+const VK='modelEvalFolderView';let fvState={},curKey='',fvBoot=true,fvT=null;try{fvState=JSON.parse(localStorage.getItem(VK)||'{}')||{}}catch{}
+const vk=()=>[lib,cat,$('fd').value].join('|');   /* '@' = last sort used anywhere */
+function fvSave(key){const e=fvState[key]||(fvState[key]={});e.so=$('so').value;e.asc=asc;fvState['@']={so:e.so,asc};delete e.idx;
+  try{localStorage.setItem(VK,JSON.stringify(fvState))}catch{}}
+function fvApply(key){const e=fvState[key];if(e&&e.so&&$('so').querySelector(`option[value="${e.so}"]`)){$('so').value=e.so;asc=e.asc!==false}return e}   /* a view never seen keeps the sort in use */
+function fvGo(){page=1;focusIdx=-1}   /* a view always opens at the top */
+/* change library / category / folder: save where we were, restore the sort and scroll of the new view (or keep the sort in use) */
+function viewChange(fn){if(!fvBoot&&all.length)fvSave(curKey||vk());fn();curKey=vk();fvApply(curKey);fvGo();render()}
+const onFolder=()=>viewChange(()=>{}),onSort=()=>{page=1;fvSave(vk());render()};
+if(fvState['@']&&$('so').querySelector(`option[value="${fvState['@'].so}"]`)){$('so').value=fvState['@'].so;asc=fvState['@'].asc!==false}
+window.addEventListener('pagehide',()=>{try{!fvBoot&&all.length&&fvSave(vk())}catch{}});
+
 /* ---------- Settings (gear) ---------- */
-async function renderGear(){const P=await getPaths(),n=r=>{let l=0,c=0;for(const it of items)if(it.root===r)libOf(it)==='LoRA'?l++:c++;return l+' LoRA · '+c+' checkpoint'+(c===1?'':'s')};
+async function renderGear(){const P=await getPaths(),n=r=>{let l=0,c=0;for(const it of items)if(it.root===r)libOf(it)==='LoRA'?l++:c++;return l+' LoRA · '+c+' other'};
   $('gl').innerHTML=roots.length?roots.map((r,i)=>`<div class="gr"><div><b title="${esc(r.name)}">${esc(r.name)}</b><small title="${esc(P[r.name]||'')}">${esc(P[r.name]||(isLocal?'path not located yet (found when you use Go to)':'path needs localhost'))}</small><small>${n(r)}</small></div><button data-gor="${i}" ${r.handle?'':'disabled'}>📂 Go to</button></div>`).join(''):'<div class="gr"><small>No library folder yet. Use + Add folder.</small></div>';
   const f=$('fd').value;$('gsel').disabled=!f;$('gsel').title=f?'Open "'+f+'" in the file manager (localhost only)':'Pick a folder in the folder list first'}
 function goSel(){const f=$('fd').value;if(!f)return;const p=f.split('/'),r=roots.find(x=>x.name===p[0]);r?goToPath(r,p.slice(1).join('/'),''):alert('That folder is not loaded.')}
