@@ -94,6 +94,7 @@ a{color:var(--ac);text-decoration:none}a:hover{color:#fff;text-decoration:underl
 .pill.found{border-color:#0d5030;background:#061a10;color:#00dd88}.pill.outdated{border-color:#6b5500;background:#1a1400;color:var(--wn)}.pill.notfound{border-color:#5a1010;background:#1a0606;color:var(--er)}
 .mrow{display:flex;gap:8px;margin-top:10px}.mrow input{flex:1;min-width:0}
 .cd{font-size:12px;color:#ddd;line-height:1.6;word-break:break-word;max-height:40vh;overflow:auto;margin-bottom:6px}.cd p{margin-bottom:6px}.cd ul,.cd ol{padding-left:18px}
+.cd.pt{white-space:pre-wrap;max-height:30vh}.prow{display:flex;justify-content:space-between;align-items:center;margin-bottom:4px}.prow button{font-size:11px;padding:2px 8px}
 .cd h1,.cd h2,.cd h3,.cd h4{font-size:13px;margin:8px 0 4px;color:#fff}.cd .img-placeholder{color:var(--ac);font-family:monospace}
 .pb{margin-bottom:10px}.pl{display:flex;justify-content:space-between;align-items:center;color:#666;font-size:10px;font-weight:600;margin-bottom:4px}
 .copy{padding:2px 8px;font-size:11px;color:#888}
@@ -120,6 +121,7 @@ pre{max-height:300px;overflow:auto;font-size:11px;color:#777;white-space:pre-wra
     <span style="position:relative"><button id="help-btn" title="Help">❓</button><div id="help-pop"><h4>About Model Evaluate</h4><ul>
       <li>Reads <code>.safetensors</code> and <code>.ckpt</code> files: LoRAs, checkpoints <b>and diffusion models</b> (UNet/DiT only, like ComfyUI's <code>diffusion_models</code> folder). The sidebar splits the files into <b>Library - LoRA</b> and <b>Library - Checkpoints</b> (checkpoints, diffusion models and other non-LoRA files).</li>
       <li>Only the <strong>first</strong> Civitai image is saved next to the model as <code>name.preview.png</code> (or jpg/webp). The others are view-only.</li>
+      <li>In the detail view, <b>Image prompt</b> (under the author text) shows the prompt of the selected image, when its author shared it.</li>
       <li>Opening a model rechecks Civitai so previews and author text stay up to date.</li>
       <li>Checkpoints and diffusion models are several GB: they are <b>not</b> hashed automatically. Click <b>Check Civitai</b> to hash them (it can take a while); opening one also checks it.</li>
       <li>The <b>⚙</b> button holds the library folders (with <b>📂 Go to</b>), Add files, Clear folders, Auto-recheck, Dynamic page change and Card size.</li>
@@ -509,6 +511,7 @@ function showDetail(i,keep){
   const D=h=>h?window.sanitizeCivitaiDescLocal(h):'',vd=D(c.versionDescription),md=D(c.description),hasDesc=(s==='found'||s==='outdated')&&(has(vd)||has(md));
   $('detail').classList.toggle('has-desc',!!hasDesc);
   $('ddesc').innerHTML=hasDesc?`<div class="box"><h3>Author text</h3>${has(vd)?`<label class="lb">Version notes</label><div class="cd">${vd}</div>`:''}${has(md)?`<label class="lb">Model description</label><div class="cd">${md}</div>`:''}</div>`:'';
+  $('ddesc').insertAdjacentHTML('beforeend','<div id="pbox" hidden></div>');showPrompt();
 
   // Model info (sem Training tool e Downloads)
   const fav=isFav(it),isCk=isBig(kindOf(it)),tw=c.trained||[],
@@ -528,7 +531,7 @@ function showDetail(i,keep){
   ${isCk?'':secHtml(m)+tagsHtml(m)}
   <div class="box"><h3 onclick="${tgl}">Raw metadata<span>▾</span></h3><pre class="x">${esc(JSON.stringify(it.raw||m,null,2))}</pre></div>`;
 }
-$('dr').onclick=async e=>{const b=e.target.closest('[data-copy]');if(!b)return;try{await navigator.clipboard.writeText(b.dataset.copy);b.textContent='Copied'}catch{b.textContent='Fail'}setTimeout(()=>b.textContent='Copy',1200)};
+$('dr').onclick=$('ddesc').onclick=async e=>{const b=e.target.closest('[data-copy]');if(!b)return;try{await navigator.clipboard.writeText(b.dataset.copy);b.textContent='Copied'}catch{b.textContent='Fail'}setTimeout(()=>b.textContent='Copy',1200)};
 $('dl').onclick=e=>{const d=e.target.closest('.li');d&&showDetail(+d.dataset.j)};
 function closeDetail(){focusIdx=cur>=0?(page-1)*per+cur:-1;$('detail').style.display='none';$('detail').classList.remove('has-desc');$('grid').style.display='grid';$('side').style.display=$('bar').style.display='';cur=-1;render()}
 function step(d){if(cur<0)return;const n=(page-1)*per+cur+d;if(n<0||n>=all.length)return;const p=Math.floor(n/per)+1;
@@ -581,6 +584,42 @@ const actHtml=it=>`<div class="box"><h3>Local actions<span class="bdg">LOCALHOST
 
 /* ---------- Stage / zoom ---------- */
 const thumbU=u=>u.replace('/original=true/','/width=240/');
+/* ---------- Image prompt (under Author text), for the image on the stage ---------- */
+const prompts=new Map();
+const civImages=async q=>{const r=await fetch(API+'images?'+q+'&withMeta=true&nsfw=X');if(!r.ok)throw 0;return(await r.json()).items||[]};
+const imgUuid=u=>(String(u).match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i)||[''])[0];
+/* by-hash does not carry the prompt: ask /images, by image id (the file name in the URL) or else inside the model version */
+async function civPrompt(url,c){const id=(url.match(/\/(\d+)\.\w+(?:\?|$)/)||[])[1],uu=imgUuid(url);let x;
+  if(id)x=(await civImages('imageId='+id)).find(i=>String(i.id)===id);
+  if(!x&&uu&&c.versionId)x=(await civImages('modelVersionId='+c.versionId+'&limit=200')).find(i=>imgUuid(i.url)===uu);
+  let m=x&&x.meta;if(m&&m.meta&&!m.prompt)m=m.meta;return m||null}
+/* Your own preview PNG: the A1111 / Forge "parameters" text chunk */
+async function pngPrompt(url){const b=new Uint8Array(await(await fetch(url)).arrayBuffer()),dv=new DataView(b.buffer),td=new TextDecoder();
+  if(b[0]!==137||b[1]!==80)return null;
+  for(let p=8;p+12<=b.length;){const n=dv.getUint32(p),type=td.decode(b.subarray(p+4,p+8));
+    if(type==='tEXt'||type==='iTXt'){const d=b.subarray(p+8,p+8+n),z=d.indexOf(0);
+      if(td.decode(d.subarray(0,z))==='parameters'){let i=z+1;if(type==='iTXt'){if(d[i])return null;i=d.indexOf(0,d.indexOf(0,i+2)+1)+1}
+        const t=td.decode(d.subarray(i)),s=t.lastIndexOf('\nSteps: '),head=s<0?t:t.slice(0,s),ng=head.indexOf('\nNegative prompt: '),o={prompt:ng<0?head:head.slice(0,ng),negativePrompt:ng<0?'':head.slice(ng+18)};
+        if(s>=0)for(const[,k,v]of t.slice(s+1).matchAll(/([\w ]+): ("[^"]*"|[^,]*)(?:, |$)/g))o[{Steps:'steps',Sampler:'sampler','CFG scale':'cfgScale',Seed:'seed'}[k]||k]=v;
+        return o}}
+    p+=12+n}
+  return null}
+function promptHtml(m){const txt=v=>typeof v==='string'?v.trim():'',
+  part=(l,v)=>v?`<div class="prow"><label class="lb">${l}</label><button data-copy="${esc(v)}">Copy</button></div><div class="cd pt">${esc(v)}</div>`:'',
+  set=[['Sampler',m.sampler],['Scheduler',m['Schedule type']||m.scheduler],['Steps',m.steps],['CFG',m.cfgScale],['Seed',m.seed],['Size',m.Size],['Clip skip',m.clipSkip||m['Clip skip']],['Model',m.Model]].filter(([,v])=>v!==undefined&&v!==null&&v!==''),
+  h=part('Prompt',txt(m.prompt))+part('Negative prompt',txt(m.negativePrompt));
+  return h&&h+(set.length?`<div class="fn">${set.map(([k,v])=>esc(k+': '+v)).join(' · ')}</div>`:'')}
+async function showPrompt(){const box=$('pbox'),it=view[cur],g=gal[gi];if(!box||!it)return;
+  const set=h=>{box.innerHTML=h?`<div class="box"><h3>Image prompt</h3>${h}</div>`:'';box.hidden=!h;$('detail').classList.toggle('has-desc',!!(h||box.previousElementSibling))},
+    here=()=>$('pbox')===box&&gal[gi]===g,c=rec(it)||{},
+    url=g&&(g.kind==='remote'?g.src:c.previewSaved&&c.images&&c.images[0]||g.src);   /* the saved preview is the first Civitai image */
+  if(!url)return set('');
+  const civ=/^https:/i.test(url),note=t=>civ?`<div class="fn">${t}</div>`:'';
+  if(!prompts.has(url)){set(note('Loading…'));
+    try{prompts.set(url,civ?await civPrompt(url,c):await pngPrompt(url))}catch{here()&&set(note('Could not reach Civitai.'));return}
+    if(!here())return}
+  const m=prompts.get(url);set(m&&promptHtml(m)||note('No prompt shared for this image.'))}
+
 function drawStage(){const g=gal[gi];$('mi').style.display=gal.length?'':'none';if(gal.length){const mi=$('mi');delete mi.dataset.r;mi.crossOrigin='anonymous';mi.src=g.src}
   $('cnt').textContent=gal.length?`${gi+1} / ${gal.length} · ${g.kind==='local'?'Local preview':'Civitai · view only'}`:'No preview';
   $('thumbs').innerHTML=gal.length>1?gal.map((u,j)=>`<img alt="" loading="lazy" crossorigin="anonymous" referrerpolicy="no-referrer" src="${esc(thumbU(u.src))}" data-f="${esc(u.src)}" class="${j===gi?'on':''}" data-g="${j}">`).join(''):'';applyZoom()}
@@ -589,7 +628,7 @@ function heal(){const it=view[cur];if(!it||it._healed||it._rc)return;it._healed=
 function imgFail(img,full){if(!img.dataset.r){img.dataset.r=1;img.removeAttribute('crossorigin');img.src=full;return}heal()}
 $('thumbs').addEventListener('error',ev=>{const i=ev.target;i.dataset.f&&!i.src.startsWith('blob:')&&imgFail(i,i.dataset.f)},true);
 $('mi').addEventListener('error',()=>{const g=gal[gi];g&&g.kind==='remote'&&imgFail($('mi'),g.src)});
-$('thumbs').onclick=e=>{const g=e.target.dataset.g;if(g!==undefined){gi=+g;resetZoom();drawStage()}};
+$('thumbs').onclick=e=>{const g=e.target.dataset.g;if(g!==undefined){gi=+g;resetZoom();drawStage();showPrompt()}};
 const applyZoom=()=>{$('mi').style.transform=`translate(${tx}px,${ty}px) scale(${scale})`;$('zl').textContent=Math.round(scale*100)+'%';$('stage').classList.toggle('zm',scale>1)};
 const resetZoom=()=>{scale=1;tx=ty=0};
 function zoom(d){if(!d)resetZoom();else{scale=Math.min(8,Math.max(1,scale+d));if(scale===1)tx=ty=0}applyZoom()}
