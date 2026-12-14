@@ -118,13 +118,20 @@
 
     <div id="auto-dropdown" class="settings-dropdown">
         <div id="autoStatus">Loading…</div>
-        <button class="btn-act" id="btnCheckNow" title="Starts a check right now, even when the automatic re-check is off. It only downloads while no tool is open.">▶ Check now</button>
+        <button class="btn-act" id="btnCheckNow" title="Starts a check right now, even when the automatic re-check is off. It waits while a tool checked below is open.">▶ Check now</button>
         <button class="btn-act" id="btnImportFill" title="Moves the downloaded tags from the temporary files into the database. Close the tool tabs first. This also happens every time the server starts.">⇪ Import downloads</button>
         <div class="note" id="fillPending"></div>
         <hr>
         <div class="settings-group-label">⏱ Schedule <span style="text-transform:none;font-weight:normal;">(applies within seconds)</span></div>
-        <label title="Downloads while the server runs and no tool is open. Downloads stay in temporary files until imported. This is the same switch as the 🤖 Auto-fill when idle option of Tag Manager and Prompt Helper."><input type="checkbox" data-k="booru_autofill.enabled"> 🤖 Auto-fill enabled (master switch)</label>
+        <label title="Downloads while the server runs and no tool checked below is open. Downloads stay in temporary files until imported. This is the same switch as the 🤖 Auto-fill when idle option of Tag Manager and Prompt Helper."><input type="checkbox" data-k="booru_autofill.enabled"> 🤖 Auto-fill enabled (master switch)</label>
         <div class="note" style="margin:2px 0 6px 22px;">Automatic: downloads what is missing, then keeps searching both sites for any tag that is not saved yet (at least 1 post; 0 posts only for new aliases and deprecated tags). Speed and timing are chosen by the worker.</div>
+        <div class="settings-group-label">⏸ Disable auto-fill when running</div>
+        <label><input type="checkbox" data-k="autofill_pause.tag_manager"> 🏷️ Tag Manager</label>
+        <label><input type="checkbox" data-k="autofill_pause.prompt_helper"> ✨ Prompt Helper</label>
+        <label><input type="checkbox" data-k="autofill_pause.gallery_holder"> 🖼️ Gallery Holder</label>
+        <label><input type="checkbox" data-k="autofill_pause.gallery_timeline"> 🕒 Gallery Timeline</label>
+        <label><input type="checkbox" data-k="autofill_pause.model_evaluate"> 📚 Model Evaluate</label>
+        <div class="note">Checked = downloads pause while that tool is open. PNG / LoRA Metadata Reader and LoRA Calculator never pause it.</div>
         <details>
             <summary>Advanced (manual tuning)</summary>
             <div>
@@ -186,10 +193,11 @@
                 </ul>
 
                 <h4>🤖 Automations panel — Danbooru / e621 auto-fill <span style="color:#777;font-weight:normal;">(applies within seconds)</span></h4>
-                <p>The 🤖 button next to ⚙️ holds everything the server does by itself. A background worker keeps the local Danbooru / e621 databases up to date, even with every page closed. It steps aside as soon as a tool really uses tags (a lookup, a fill, a save) and starts again a little after you stop. A page that is merely open does not block it. This switch is the same as <b>🤖 Auto-fill when idle</b> in Tag Manager and Prompt Helper.</p>
+                <p>The 🤖 button next to ⚙️ holds everything the server does by itself. A background worker keeps the local Danbooru / e621 databases up to date, even with every page closed. It pauses while a tool checked under <b>Disable auto-fill when running</b> is open or using tags, and starts again a little after you close it. This switch is the same as <b>🤖 Auto-fill when idle</b> in Tag Manager and Prompt Helper.</p>
                 <ul>
                     <li><b>Safety trigger:</b> the automations only run when <code>tag manager.html</code> or <code>prompt helper.html</code> is installed in this folder. Without them the master switch and the random download stay off (and cannot be turned on).</li>
-                    <li><b>▶ Check now:</b> starts a check immediately, even when the automatic re-check is off. It only downloads while no tool is open.</li>
+                    <li><b>▶ Check now:</b> starts a check immediately, even when the automatic re-check is off. It waits while a checked tool is open.</li>
+                    <li><b>⏸ Disable auto-fill when running:</b> one box per tool. Checked (default) = downloads pause while that tool is open. Unchecked = downloads continue in the background, which adds disk, network and site requests while you work. PNG Metadata Reader, LoRA Metadata Reader and LoRA Calculator never pause it.</li>
                     <li><b>⇪ Import downloads:</b> downloads wait in <code>local/autofill_temp/</code>. They enter the database only when the server starts or when you press this button (with the tool tabs closed).</li>
                     <li><b>🤖 Auto-fill enabled (master switch):</b> turns the worker on or off. Turning it on starts it if the server was started with it off.</li>
                     <li><b>Automatic mode:</b> with only the master switch on, the worker first completes what is saved, then walks the whole tag list of Danbooru and e621 <i>by id</i> (no page limit) and adds every tag with at least 1 post that is not saved yet. Tags with 0 posts are taken only when they are new aliases or deprecated tags. Afterwards it only looks for what was created since, sooner after a round that found tags and later after an empty one. Delays slow down by themselves when a site refuses a request. Everything else is in <b>Advanced (manual tuning)</b>; turn off “Automatic speed and timing” there to use fixed numbers.</li>

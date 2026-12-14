@@ -38,6 +38,8 @@ DEFAULT_CONFIG = {
     'warmup': {'pytorch': True, 'onnxruntime': True, 'pip_check': True},
     'cache_saves': {'background': True, 'background_min_kb': 256},
     'booru_autofill': _AUTOFILL_DEFAULTS,
+    # tools that pause the auto-fill while they are open (True) or let it keep downloading (False): checkboxes of the index
+    'autofill_pause': {'tag_manager': True, 'prompt_helper': True, 'gallery_holder': True, 'gallery_timeline': True, 'model_evaluate': True},
     'request_queue': {'enabled': True, 'check_online_every_seconds': 60, 'retry_when_down_seconds': 60, 'max_wait_seconds': 120},
 }
 
@@ -494,30 +496,45 @@ TOOL_HEARTBEAT = (b"<script>(function(){var id='tool-'+Math.random().toString(36
                   b"addEventListener('pagehide',function(){s('closed');});addEventListener('pageshow',function(){s('open');});})();</script>")
 _presence_lock = threading.Lock()
 _pending_lock = threading.Lock()   # local/page_pending.jsonl
-_pages = {}            # page id -> time of its last ping
-_presence_last = 0.0   # last time a page USED the shared files (a lookup / a save: tools/shared/tagmanager_booru_core.js)
-_worker_state = 'idle'   # 'working' while the auto-fill worker holds the files in memory
+_pages = {}            # page id -> (time of its last ping, tool key)
+_uses = {}             # tool key -> last time it USED the shared files (a lookup / a save: tools/shared/tagmanager_booru_core.js)
 
 
-def presence_touch(page_id=None, closing=False):
-    global _presence_last
+TOOL_KEYS = {'tag manager.html': 'tag_manager', 'prompt helper.html': 'prompt_helper', 'gallery holder.html': 'gallery_holder',
+             'gallery timeline.html': 'gallery_timeline', 'model evaluate.html': 'model_evaluate', 'lora evaluate.html': 'model_evaluate'}
+# these never pause the auto-fill
+NEVER_PAUSE = {'png metadata reader.html', 'png metadata reader - modern test.html', 'lora metadata reader.html',
+               'lora metadata reader - modern test.html', 'lora calculator.html'}
+
+
+def tool_key(name):
+    """'' = a tool that never pauses the auto-fill; 'other' = a page that is not in the lists (it pauses, to be safe)."""
+    name = name.lower()
+    return '' if name in NEVER_PAUSE else TOOL_KEYS.get(name, 'other')
+
+
+def _pauses(key):
+    return bool((CONFIG.get('autofill_pause') or {}).get(key, True))
+
+
+def presence_touch(key, page_id=None, closing=False):
     now = time.time()
     with _presence_lock:
         if page_id:
             if closing:
                 _pages.pop(page_id, None)
             else:
-                _pages[page_id] = now
-        _presence_last = now
+                _pages[page_id] = (now, key)
+        _uses[key] = now
 
 
 def presence_state():
-    """Active while a page pinged recently or the files were touched in the last few seconds (a page that is closing
-    still writes its caches): the auto-fill worker stays away from the files then."""
+    """Active while a tool that pauses the auto-fill (see 'autofill_pause') pinged recently or touched the files in the
+    last few seconds (a page that is closing still writes its caches): the auto-fill worker stops downloading then."""
     now = time.time()
     grace = float((CONFIG.get('booru_autofill') or {}).get('idle_grace_seconds', 20))
     with _presence_lock:
-        for k, t in list(_pages.items()):
+        for k, (t, _) in list(_pages.items()):
             if now - t > PRESENCE_TTL:
                 del _pages[k]
         mt = {}
@@ -526,9 +543,11 @@ def presence_state():
                 mt['local/' + name] = int(os.path.getmtime(os.path.join(LOCAL_DIR, name)) * 1000)
             except OSError:
                 pass
-        return {'active': bool(_pages) or (now - _presence_last) < grace, 'pages': len(_pages),
-                'idle_for': round(now - _presence_last, 1) if _presence_last else None, 'pid': os.getpid(),
-                'worker': (_worker_state if (AUTOFILL.get('proc') is not None and AUTOFILL['proc'].poll() is None) else 'idle'), 'mtimes': mt}
+        last = max((t for k, t in _uses.items() if _pauses(k)), default=0.0)
+        return {'active': any(_pauses(k) for _, k in _pages.values()) or (now - last) < grace, 'pages': len(_pages),
+                'idle_for': round(now - last, 1) if last else None, 'pid': os.getpid(),
+                # only an import rewrites the database files: the pages wait for that, not for the downloads
+                'worker': 'working' if AUTOFILL.get('merging') else 'idle', 'mtimes': mt}
 
 
 # --- how many tags are available offline (shown by tools/shared/booru_status.js). Counted in the TEXT of the two cache files (no JSON load,
@@ -721,7 +740,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     def _tool_page(self, route):
         """Serves a tool page with the heartbeat added, so the auto-fill knows that a tool is open."""
         name = unquote(route.lstrip('/'))
-        if '/' in name or '\\' in name or not name.lower().endswith('.html') or name.lower() == 'index.html':
+        if '/' in name or '\\' in name or not name.lower().endswith('.html') or name.lower() == 'index.html' or not tool_key(name):
             return False
         try:
             with open(os.path.join(ROOT, name), 'rb') as f:
@@ -1036,18 +1055,23 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             log('FAILED', 'Bad pending lines: {}'.format(e))
             self._reply(400, b'{"status": "error"}')
 
+    def _caller_tool(self):
+        """Which tool sent this request (from the address of its page), see tool_key()."""
+        referer = (self.headers.get('Referer') or '').split('?')[0].split('#')[0]
+        return tool_key(unquote(referer.rsplit('/', 1)[-1]))
+
     def _presence_post(self):
         """Pages that use the Danbooru / e621 files tell they are open (tools/shared/tagmanager_booru_core.js)."""
         try:
             n = int(self.headers.get('Content-Length', 0))
             data = json.loads(self.rfile.read(min(n, 4096)).decode('utf-8')) if n else {}
-            global _worker_state
-            if data.get('worker') in ('working', 'idle'):          # the auto-fill worker tells whether it holds the files
-                _worker_state = data['worker']
-            elif data.get('state') in ('open', 'closed') and data.get('id'):   # heartbeat of every tool page (TOOL_HEARTBEAT)
-                presence_touch(str(data['id'])[:64], closing=data['state'] == 'closed')
-            else:                                                  # a page: 'use' = it is looking tags up / saving them right now
-                presence_touch()                                   # only "used a moment ago" counts: an open page that does not touch tags does not block the worker
+            if 'worker' in data:                                   # sent by the auto-fill worker itself: not a page
+                return self._reply(200, b'{"status": "success"}')
+            key = self._caller_tool()
+            if key and data.get('state') in ('open', 'closed') and data.get('id'):   # heartbeat of a tool page (TOOL_HEARTBEAT)
+                presence_touch(key, str(data['id'])[:64], closing=data['state'] == 'closed')
+            elif key:                                              # 'use' = it is looking tags up / saving them right now
+                presence_touch(key)
             self._reply(200, b'{"status": "success"}')
         except Exception:
             self._reply(400, b'{"status": "error"}')
@@ -1159,7 +1183,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             if not target.lower().endswith('.json'):
                 raise ValueError('only .json files can be saved to local/')
             if os.path.basename(target) in WATCHED_FILES:
-                presence_touch()                                  # a page is writing the shared files: the auto-fill worker stays away
+                if self._caller_tool():
+                    presence_touch(self._caller_tool())           # a page is writing the shared files: a tool that pauses the auto-fill does it
             existed = os.path.exists(target)
             bg = CONFIG.get('cache_saves') or {}
             if bg.get('background', True) and len(payload) >= int(bg.get('background_min_kb', 256)) * 1024:

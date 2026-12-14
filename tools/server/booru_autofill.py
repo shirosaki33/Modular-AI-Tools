@@ -1769,7 +1769,7 @@ def main():
         except OSError:
             return False
     filler = Filler(root, gate, cfg_fn)
-    log('Auto-fill worker started (it only downloads while no tool page is open; downloads wait in the temporary files)')
+    log('Auto-fill worker started (it pauses while a tool selected in the index is open; downloads wait in the temporary files)')
     try:
         os.remove(wake_file)
     except OSError:
