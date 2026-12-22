@@ -49,7 +49,11 @@ import urllib.request
 from urllib.parse import quote, unquote, urlparse
 
 DAY = 24 * 3600 * 1000
-TTL_COUNT, TTL_WIKI = 15 * DAY, 30 * DAY
+# How old the saved data of a tag may be before the auto-fill asks for it again, as (post count, wiki), from shortest to longest.
+# While there is a lot to download the longest one (6 months) is used, so the database is built first; when little is left the
+# shortest one whose list still fits in REFRESH_LIMIT tags is chosen (see Filler.missing).
+TTL_STEPS = tuple((c * DAY, w * DAY) for c, w in ((15, 30), (30, 60), (60, 90), (90, 120), (180, 180)))
+REFRESH_LIMIT = 5000                   # "little left to download" (per site)
 MAX_FAILS = 2                          # a tag that is still incomplete after 2 tries is skipped until this worker restarts
 CRAWL_LIMIT = 100
 MAX_PAGE = {'danbooru': 1000, 'e621': 750}
@@ -824,6 +828,7 @@ class Filler:
         self.cfg_fn = cfg_fn
         self.store = None
         self.fails = {s: {} for s in SITES}
+        self.ttl = {s: TTL_STEPS[-1] for s in SITES}   # (count, wiki) age limits in use, chosen when the list of a site is built
         self.queue = {s: None for s in SITES}
         self.frontier = {s: None for s in SITES}      # tags linked by saved wiki texts that are not saved themselves yet
         self.skip = {s: set() for s in SITES}         # linked names that are wiki pages but not tags (never asked again)
@@ -1027,26 +1032,39 @@ class Filler:
         self.store.jadd(sid, o='cx', k=key)
         self.store.dirty.add(sid)
 
-    def needs(self, sid, key, c, now, store_on, full_on):
-        if c.get('count') is None or now - (c.get('ts') or 0) > TTL_COUNT:
-            return True
-        if not c.get('wikiChecked') or now - (c.get('wikiTs') or 0) > TTL_WIKI:
+    def incomplete(self, sid, key, c, store_on, full_on):
+        """Something was never downloaded."""
+        if c.get('count') is None or not c.get('wikiChecked'):
             return True
         return store_on and bool(c.get('hasWikiInfo')) and not self.store.wiki_has(sid, key, full_on)
 
     def missing(self, sid, keys=None):
+        """Tags to download: what was never downloaded first, then what is too old. Without `keys` (a new list of the whole
+        site) the age limits are chosen again: see TTL_STEPS."""
         mode = self.wiki_mode()
         store_on, full_on = mode != 'off', mode == 'full'
         now = ms()
         c = self.cache(sid)
-        out = []
+        new, old = [], []                                       # old = (key, age of the count, age of the wiki)
         for k in (list(c.keys()) if keys is None else keys):
             e = c.get(k)
             if not k or k.startswith('NL:') or not isinstance(e, dict) or e.get('aliasTo') or self.is_unknown(sid, k):
                 continue
-            if self.needs(sid, k, e, now, store_on, full_on):
-                out.append(k)
-        return out
+            if self.incomplete(sid, k, e, store_on, full_on):
+                new.append(k)
+                continue
+            ac, aw = now - (e.get('ts') or 0), now - (e.get('wikiTs') or 0)
+            if ac > TTL_STEPS[0][0] or aw > TTL_STEPS[0][1]:
+                old.append((k, ac, aw))
+        if keys is None:
+            step = TTL_STEPS[-1]
+            for tc, tw in TTL_STEPS[:-1]:
+                if len(new) + sum(1 for _, ac, aw in old if ac > tc or aw > tw) <= REFRESH_LIMIT:
+                    step = (tc, tw)
+                    break
+            self.ttl[sid] = step
+        tc, tw = self.ttl[sid]
+        return new + [k for k, ac, aw in old if ac > tc or aw > tw]
 
     # --- API calls
     def fetch_row(self, sid, tag):
@@ -1071,7 +1089,7 @@ class Filler:
         if self.is_unknown(sid, key):
             return {'count': 0, 'category': 0}
         c = self.cache(sid).get(key)
-        if c and c.get('count') is not None and ms() - (c.get('ts') or 0) < TTL_COUNT:
+        if c and c.get('count') is not None and ms() - (c.get('ts') or 0) < self.ttl[sid][0]:
             return c
         r = self.fetch_row(sid, tag)
         if not r['ok']:
@@ -1123,7 +1141,7 @@ class Filler:
                 continue
             e = c.get(key)
             if (not e or e.get('count') is None or (e.get('count') == 0 and not e.get('wikiName') and not e.get('aliasTo'))
-                    or not e.get('aliasChecked') or now - (e.get('ts') or 0) > TTL_COUNT):
+                    or not e.get('aliasChecked') or now - (e.get('ts') or 0) > self.ttl[sid][0]):
                 to_fetch.append(t)
         if not to_fetch:
             return
@@ -1224,7 +1242,7 @@ class Filler:
             if not e or self.is_unknown(sid, key):
                 continue
             if not (not e.get('wikiChecked') or (store_on and e.get('hasWikiInfo') and not self.store.wiki_has(sid, key, full_on))
-                    or now - (e.get('wikiTs') or 0) > TTL_WIKI):
+                    or now - (e.get('wikiTs') or 0) > self.ttl[sid][1]):
                 continue
             w = self.fetch_wiki(sid, e.get('wikiName') or to_api(t))
             if w['ok']:
