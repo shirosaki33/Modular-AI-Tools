@@ -1595,6 +1595,8 @@ class Filler:
         if self.queue[sid] is None:
             self.queue[sid] = [k for k in self.missing(sid) if self.fails[sid].get(k, 0) < MAX_FAILS]
         q = self.queue[sid]
+        if self.cursor[sid] > MAX_PAGE[sid]:
+            self.ended[sid] = True                       # catalog already at its last page: go on to the id sweep in this same round
         if q:
             batch, self.queue[sid] = q[:bs], q[bs:]
             batch = [k for k in batch if k in self.cache(sid)]
@@ -1614,9 +1616,6 @@ class Filler:
                 self.queue[sid] = None                          # the new tags may need more (alias, wiki): look again
         elif cfg.get('crawl_catalog', True) and not self.ended[sid]:
             page = self.cursor[sid]
-            if page > MAX_PAGE[sid]:
-                self.ended[sid] = True
-                return 0
             r = self.crawl_page(sid, page)
             did += 1
             if r['ok']:
