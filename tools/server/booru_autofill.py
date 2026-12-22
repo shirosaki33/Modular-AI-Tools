@@ -179,7 +179,7 @@ def describe(path):
     if 'page=b' in path:
         return 'an alias sweep page' if path.startswith('/tag_aliases') else 'a tag sweep page'
     m = re.search(r'page=(\d+)', path)
-    if 'search[name_comma]' in path:
+    if 'search[name_comma]' in path or ('search[name]=' in path and ',' in path):
         return 'a batch of tag names'
     if 'search[order]=count' in path:
         return 'catalog page ' + (m.group(1) if m else '?')
@@ -1146,46 +1146,49 @@ class Filler:
                 to_fetch.append(t)
         if not to_fetch:
             return
-        zero = []
-        if sid == 'danbooru':                                   # up to 50 names per request (fewer when the site chokes)
-            i = 0
-            while i < len(to_fetch):
-                chunk = to_fetch[i:i + self.chunk[sid]]
-                q = ','.join(qs(to_api(t)) for t in chunk)
-                kind, data = self.ask(sid, '/tags.json?search[name_comma]={}&limit={}'.format(q, len(chunk)), shrink=lambda: self.shrink(sid))
-                if kind == 'shrunk':
-                    continue                                    # same tags again, in smaller batches
-                i += len(chunk)
-                if kind == 'ok':
-                    self.streak[sid] += 1
-                    if self.streak[sid] >= 10 and self.chunk[sid] < 50:
-                        self.chunk[sid] = min(50, self.chunk[sid] * 2)
-                        self.streak[sid] = 0
-                    found = {}
-                    for row in tags_array(data):
-                        key = to_key(row.get('name'))
-                        found[key] = int(row.get('post_count') or 0)
-                        self.put(sid, key, row_patch(row, now))
-                    for t in chunk:
-                        key = t.lower()
-                        count = found.get(key, 0)
-                        if key not in found:
-                            self.put(sid, key, {'count': 0, 'ts': now})
-                        if count == 0:
-                            zero.append(t)
-                        else:
-                            self.put(sid, key, {'aliasTo': None, 'aliasChecked': True, 'aliasTs': now})
-                self.sleep(self.delay(sid, 'batch'))
-        else:                                                   # e621: one tag per request
-            for t in to_fetch:
-                info = self.single_info(sid, t)
-                self.sleep(self.delay(sid))
-                if info is None:
-                    continue
-                if (info.get('count') or 0) == 0:
-                    zero.append(t)
-                else:
-                    self.put(sid, t.lower(), {'aliasTo': None, 'aliasChecked': True, 'aliasTs': ms()})
+        zero, alone = [], []                                    # alone = e621 tags the batch did not answer: asked one by one
+        # up to 50 names per request (fewer when the site chokes), both sites
+        field = 'name_comma' if sid == 'danbooru' else 'name'     # e621 takes the comma list in search[name]
+        i = 0
+        while i < len(to_fetch):
+            chunk = to_fetch[i:i + self.chunk[sid]]
+            q = ','.join(qs(to_api(t)) for t in chunk)
+            kind, data = self.ask(sid, '/tags.json?search[{}]={}&limit={}'.format(field, q, len(chunk)), shrink=lambda: self.shrink(sid))
+            if kind == 'shrunk':
+                continue                                    # same tags again, in smaller batches
+            i += len(chunk)
+            if kind == 'ok':
+                self.streak[sid] += 1
+                if self.streak[sid] >= 10 and self.chunk[sid] < 50:
+                    self.chunk[sid] = min(50, self.chunk[sid] * 2)
+                    self.streak[sid] = 0
+                found = {}
+                for row in tags_array(data):
+                    key = to_key(row.get('name'))
+                    found[key] = int(row.get('post_count') or 0)
+                    self.put(sid, key, row_patch(row, now))
+                for t in chunk:
+                    key = t.lower()
+                    count = found.get(key, 0)
+                    if key not in found:
+                        if sid == 'e621':                   # never zero a saved count just because the batch left it out
+                            alone.append(t)
+                            continue
+                        self.put(sid, key, {'count': 0, 'ts': now})
+                    if count == 0:
+                        zero.append(t)
+                    else:
+                        self.put(sid, key, {'aliasTo': None, 'aliasChecked': True, 'aliasTs': now})
+            self.sleep(self.delay(sid, 'batch'))
+        for t in alone:
+            info = self.single_info(sid, t)
+            self.sleep(self.delay(sid))
+            if info is None:
+                continue
+            if (info.get('count') or 0) == 0:
+                zero.append(t)
+            else:
+                self.put(sid, t.lower(), {'aliasTo': None, 'aliasChecked': True, 'aliasTs': ms()})
         self.resolve_zero(sid, zero)
 
     def shrink(self, sid):
