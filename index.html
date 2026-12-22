@@ -59,6 +59,14 @@
         .settings-dropdown details > div { display: flex; flex-direction: column; gap: 9px; }
         #btn-help { position: absolute; right: 148px; top: 50%; transform: translateY(-50%); background: none; font-size: 18px; padding: 6px 12px; color: #888; border: 1px solid #333; border-radius: 6px; cursor: pointer; line-height: 1.2; }
         #btn-help:hover { color: #00ff99; border-color: #00ff99; }
+        #btn-update { position: absolute; left: 20px; top: 50%; transform: translateY(-50%); background: none; font-size: 13px; font-weight: 600; font-family: inherit; padding: 8px 12px; color: #888; border: 1px solid #333; border-radius: 6px; cursor: pointer; line-height: 1.2; }
+        #btn-update:hover { color: #00ff99; border-color: #00ff99; }
+        #btn-update:disabled { opacity: 0.6; cursor: default; }
+        @media (max-width: 720px) { #btn-update span { display: none; } }
+        #updList { font-family: Consolas, monospace; font-size: 12px; color: #9ecfff; line-height: 1.6; max-height: 40vh; overflow-y: auto; white-space: pre-wrap; word-break: break-word; }
+        #updList:empty { display: none; }
+        .btn-go { background: #0f2a1a; color: #00cc88; border: 1px solid #1a4a2a; border-radius: 6px; padding: 8px 12px; font-weight: bold; cursor: pointer; }
+        .btn-go:hover { color: #00ff99; border-color: #00aa66; }
         .modal-overlay { display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.85); z-index: 2000; justify-content: center; align-items: center; backdrop-filter: blur(5px); overflow: hidden; }
         .modal-overlay.active { display: flex; }
         .tool-modal { background: #1b1b1b; padding: 20px; border-radius: 10px; border: 1px solid #333; display: flex; flex-direction: column; gap: 15px; box-shadow: 0 10px 30px rgba(0,0,0,0.9); }
@@ -95,6 +103,7 @@
 <body>
     <div id="topbar">
         <h1>🧰 Modular AI Tools</h1>
+        <button id="btn-update" title="Compares these files with the GitHub version" style="display:none;">🔄 <span>Check update</span></button>
         <button id="btn-auto" title="Automations (Danbooru / e621 auto-fill)" style="display:none;">🤖</button>
         <button id="btn-help" title="Help" style="display:none;">❓</button>
         <button id="btn-settings" title="Server settings" style="display:none;">⚙️</button>
@@ -118,12 +127,12 @@
 
     <div id="auto-dropdown" class="settings-dropdown">
         <div id="autoStatus">Loading…</div>
-        <button class="btn-act" id="btnCheckNow" title="Starts a check right now, even when the automatic re-check is off. It waits while a tool checked below is open.">▶ Check now</button>
+        <button class="btn-act" id="btnCheckNow" title="Starts a check right now, even when the automatic re-check is off. It waits while a tool checked below is being used.">▶ Check now</button>
         <button class="btn-act" id="btnImportFill" title="Moves the downloaded tags from the temporary files into the database. Close the tool tabs first. This also happens every time the server starts.">⇪ Import downloads</button>
         <div class="note" id="fillPending"></div>
         <hr>
         <div class="settings-group-label">⏱ Schedule <span style="text-transform:none;font-weight:normal;">(applies within seconds)</span></div>
-        <label title="Downloads while the server runs and no tool checked below is open. Downloads stay in temporary files until imported. This is the same switch as the 🤖 Auto-fill when idle option of Tag Manager and Prompt Helper."><input type="checkbox" data-k="booru_autofill.enabled"> 🤖 Auto-fill enabled (master switch)</label>
+        <label title="Downloads while the server runs and no tool checked below is being used. Downloads stay in temporary files until imported. This is the same switch as the 🤖 Auto-fill when idle option of Tag Manager and Prompt Helper."><input type="checkbox" data-k="booru_autofill.enabled"> 🤖 Auto-fill enabled (master switch)</label>
         <div class="note" style="margin:2px 0 6px 22px;">Automatic: downloads what is missing, then keeps searching both sites for any tag that is not saved yet (at least 1 post; 0 posts only for new aliases and deprecated tags). Speed and timing are chosen by the worker.</div>
         <div class="settings-group-label">⏸ Disable auto-fill when running</div>
         <label><input type="checkbox" data-k="autofill_pause.tag_manager"> 🏷️ Tag Manager</label>
@@ -131,7 +140,8 @@
         <label><input type="checkbox" data-k="autofill_pause.gallery_holder"> 🖼️ Gallery Holder</label>
         <label><input type="checkbox" data-k="autofill_pause.gallery_timeline"> 🕒 Gallery Timeline</label>
         <label><input type="checkbox" data-k="autofill_pause.model_evaluate"> 📚 Model Evaluate</label>
-        <div class="note">Checked = downloads pause while that tool is open. PNG / LoRA Metadata Reader and LoRA Calculator never pause it.</div>
+        <div class="note">Checked = downloads pause while you use that tool. PNG / LoRA Metadata Reader and LoRA Calculator never pause it.</div>
+        <label class="row" title="A tool tab that is open but was not touched (mouse or keyboard) for this long no longer holds the auto-fill. Downloads stop again as soon as you use the page. 0 = paused as long as the tab is open.">Resume when not used for (min)<input type="number" min="0" data-k="booru_autofill.idle_resume_minutes"></label>
         <details>
             <summary>Advanced (manual tuning)</summary>
             <div>
@@ -170,11 +180,23 @@
         <div id="autoSaved"></div>
     </div>
 
+    <div id="modal-update" class="modal-overlay">
+        <div class="tool-modal" style="width: 520px; max-width: 94vw;">
+            <h3>🔄 Update</h3>
+            <div id="updText" style="font-size:13px;color:#ccc;line-height:1.6;"></div>
+            <div id="updList"></div>
+            <div class="modal-buttons"><button class="btn-cancel" id="updClose">Close</button><button class="btn-go" id="updGo" style="display:none;">Update and restart</button></div>
+        </div>
+    </div>
+
     <div id="modal-help" class="modal-overlay">
         <div class="tool-modal" style="width: 660px; max-width: 94vw;">
             <h3>❓ Help — Server settings (⚙️) and automations (🤖)</h3>
             <div class="help-body">
                 <p>These options belong to the local server (<code>server_max.py</code>). They are saved in <code>local/server_config.json</code> and are only available when this page is opened through the local server (localhost). Every change is saved automatically.</p>
+
+                <h4>🔄 Check update</h4>
+                <p>Compares the files of this folder with the GitHub version. When something differs it lists the files, and <b>Update and restart</b> downloads them, restarts the server and reloads this page. Close the tool tabs first. <code>local/</code> and <code>models/</code> are never touched, and the replaced files are copied to <code>backup_update/</code>. Files you edited yourself are replaced too.</p>
 
                 <h4>Status</h4>
                 <p>The lines at the top of the panel show whether the server is online, whether PyTorch (and CUDA) and onnxruntime were found, and what the background auto-fill is doing is shown in the 🤖 panel.</p>
@@ -193,11 +215,12 @@
                 </ul>
 
                 <h4>🤖 Automations panel — Danbooru / e621 auto-fill <span style="color:#777;font-weight:normal;">(applies within seconds)</span></h4>
-                <p>The 🤖 button next to ⚙️ holds everything the server does by itself. A background worker keeps the local Danbooru / e621 databases up to date, even with every page closed. It pauses while a tool checked under <b>Disable auto-fill when running</b> is open or using tags, and starts again a little after you close it. This switch is the same as <b>🤖 Auto-fill when idle</b> in Tag Manager and Prompt Helper.</p>
+                <p>The 🤖 button next to ⚙️ holds everything the server does by itself. A background worker keeps the local Danbooru / e621 databases up to date, even with every page closed. It pauses while a tool checked under <b>Disable auto-fill when running</b> is being used, and starts again when you stop using it or close it. This switch is the same as <b>🤖 Auto-fill when idle</b> in Tag Manager and Prompt Helper.</p>
                 <ul>
                     <li><b>Safety trigger:</b> the automations only run when <code>tag manager.html</code> or <code>prompt helper.html</code> is installed in this folder. Without them the master switch and the random download stay off (and cannot be turned on).</li>
-                    <li><b>▶ Check now:</b> starts a check immediately, even when the automatic re-check is off. It waits while a checked tool is open.</li>
-                    <li><b>⏸ Disable auto-fill when running:</b> one box per tool. Checked (default) = downloads pause while that tool is open. Unchecked = downloads continue in the background, which adds disk, network and site requests while you work. PNG Metadata Reader, LoRA Metadata Reader and LoRA Calculator never pause it.</li>
+                    <li><b>▶ Check now:</b> starts a check immediately, even when the automatic re-check is off. It waits while a checked tool is being used.</li>
+                    <li><b>⏸ Disable auto-fill when running:</b> one box per tool. Checked (default) = downloads pause while you use that tool. Unchecked = downloads continue in the background, which adds disk, network and site requests while you work. PNG Metadata Reader, LoRA Metadata Reader and LoRA Calculator never pause it.</li>
+                    <li><b>Resume when not used for (min):</b> a checked tool that is still open but was not touched (mouse or keyboard) for this many minutes no longer holds the downloads (default 5). They stop again as soon as you use the page. <code>0</code> = paused as long as the tab is open.</li>
                     <li><b>⇪ Import downloads:</b> downloads wait in <code>local/autofill_temp/</code>. They enter the database only when the server starts or when you press this button (with the tool tabs closed).</li>
                     <li><b>🤖 Auto-fill enabled (master switch):</b> turns the worker on or off. Turning it on starts it if the server was started with it off.</li>
                     <li><b>Automatic mode:</b> with only the master switch on, the worker first completes what is saved, then walks the whole tag list of Danbooru and e621 <i>by id</i> (no page limit) and adds every tag with at least 1 post that is not saved yet. Tags with 0 posts are taken only when they are new aliases or deprecated tags. Afterwards it only looks for what was created since, sooner after a round that found tags and later after an empty one. Delays slow down by themselves when a site refuses a request. Everything else is in <b>Advanced (manual tuning)</b>; turn off “Automatic speed and timing” there to use fixed numbers.</li>
@@ -358,8 +381,8 @@
                 const f = s.presence || {}, a = s.autofill || {}, sc = a.schedule || {};
                 if (!a.running) return 'Auto-fill: off (the worker is not running)';
                 if (sc.mode === 'off') return 'Auto-fill: off (master switch)';
+                if (f.active) return 'Auto-fill: paused (a tool is being used)' + (f.resume_in ? ' — resumes in ' + Math.ceil(f.resume_in / 60) + ' min without use' : '');
                 if (f.worker === 'working' || sc.mode === 'working') return 'Auto-fill: working in the background';
-                if (f.active) return 'Auto-fill: paused (a tool is open)';
                 if (sc.mode === 'manual') return 'Auto-fill: up to date — waiting for “Check now” (automatic re-check is off)';
                 if (sc.mode === 'waiting' && sc.next_check_at) {
                     const m = Math.max(0, Math.round((sc.next_check_at - Date.now()) / 60000));
@@ -381,6 +404,48 @@
                     $('btnImportFill').disabled = !!s.merging || !kb;
                 } catch (e) { $('srvStatus').textContent = 'The local server did not answer.'; $('autoStatus').textContent = 'The local server did not answer.'; }
             }
+            // Check update: compares with GitHub; after "Update and restart" waits for the new server and reloads this page
+            const upd = $('modal-update'), updBtn = $('btn-update');
+            let updBusy = false;
+            const updShow = (text, list, go) => { $('updText').textContent = text; $('updList').textContent = list || ''; $('updGo').style.display = go ? '' : 'none'; $('updClose').style.display = updBusy ? 'none' : ''; upd.classList.add('active'); };
+            const updHide = () => { if (!updBusy) upd.classList.remove('active'); };
+            const pidNow = async () => { try { return (await (await fetch('/api/server_status', { cache: 'no-store', signal: AbortSignal.timeout(5000) })).json()).pid; } catch (e) { return null; } };
+            updBtn.style.display = '';
+            $('updClose').addEventListener('click', updHide);
+            upd.addEventListener('click', e => { if (e.target === upd) updHide(); });
+            document.addEventListener('keydown', e => { if (e.key === 'Escape') updHide(); });
+            updBtn.addEventListener('click', async () => {
+                updBtn.disabled = true;
+                updShow('Checking GitHub…');
+                try {
+                    const r = await fetch('/api/update_check', { cache: 'no-store' });
+                    const d = await r.json();
+                    if (!r.ok) throw new Error(d.message || 'HTTP ' + r.status);
+                    const n = d.changed.length + d.new.length, list = [...d.changed.map(f => '~ ' + f), ...d.new.map(f => '+ ' + f)];
+                    const bat = d.launchers.length ? ' The launcher also changed (' + d.launchers.join(', ') + '): it cannot be replaced while the server runs, so close the server and run "Modular AI Tools - Updater.bat".' : '';
+                    if (n) updShow(n + (n === 1 ? ' file differs' : ' files differ') + ' from GitHub. The current versions are copied to backup_update first.' + bat, list.join('\n'), true);
+                    else updShow(bat ? bat.trim() : 'Everything is up to date ✓');
+                } catch (e) { updShow('Could not check for updates: ' + e.message); }
+                updBtn.disabled = false;
+            });
+            $('updGo').addEventListener('click', async () => {
+                updBusy = true;
+                updShow('Updating…');
+                const old = await pidNow();
+                try {
+                    const r = await fetch('/api/update_apply', { method: 'POST' });
+                    const d = await r.json();
+                    if (!r.ok) throw new Error(d.message || 'HTTP ' + r.status);
+                } catch (e) { updBusy = false; updShow('Could not update: ' + e.message); return; }
+                updShow('Updated ✓ Restarting the server… this page reloads by itself.');
+                for (let i = 0; i < 150; i++) {
+                    await new Promise(k => setTimeout(k, 2000));
+                    const pid = await pidNow();
+                    if (pid && pid !== old) { location.reload(); return; }
+                }
+                updBusy = false;
+                updShow('The server did not come back. Start "Modular AI Tools localhost.bat" again.');
+            });
             let poll = null;
             function closeAll() { panels.forEach(p => { p.box.classList.remove('open'); p.btn.classList.remove('open'); }); clearInterval(poll); }
             panels.forEach(p => p.btn.addEventListener('click', e => {

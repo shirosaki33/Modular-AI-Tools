@@ -7,7 +7,8 @@ What it does by itself (settings: local/server_config.json, created on the first
   - big cache files (Danbooru / e621 caches, wiki_full.json...) are saved in a background thread: the page gets its answer
     at once and the server does not re-encode the data (it used to freeze every other request for seconds);
   - Danbooru / e621 auto-fill: tools/server/booru_autofill.py runs as a separate process and keeps filling the caches
-    (missing counts / wiki texts, then new tags of each site's catalog) while no page that uses those files is open.
+    (missing counts / wiki texts, then new tags of each site's catalog) while no page that uses those files is being used;
+  - "Check update" of the index: tools/server/updater.py compares this folder with GitHub, updates it and restarts the server.
 """
 import atexit, heapq, http.server, json, os, re, shutil, stat, subprocess, sys, threading, time, webbrowser
 from urllib.parse import quote, unquote, urlparse, parse_qs
@@ -489,14 +490,19 @@ atexit.register(lambda: WRITER.wait(timeout=30))
 
 
 # ---------------------------------------------------------------- pages that use the shared cache files
-TOOL_HEARTBEAT = (b"<script>(function(){var id='tool-'+Math.random().toString(36).slice(2);"
-                  b"function s(v){fetch('/api/booru_presence',{method:'POST',keepalive:true,headers:{'Content-Type':'application/json'},"
-                  b"body:JSON.stringify({id:id,state:v})}).catch(function(){});}"
-                  b"s('open');setInterval(function(){s('open');},20000);"
-                  b"addEventListener('pagehide',function(){s('closed');});addEventListener('pageshow',function(){s('open');});})();</script>")
+# "used": the person touched the page (mouse, keyboard, wheel, drag) since the last message. An open page nobody touches does
+# not hold the auto-fill (see presence_state). A mouse event without movement is ignored: browsers send those by themselves.
+TOOL_HEARTBEAT = (b"<script>(function(){var id='tool-'+Math.random().toString(36).slice(2),last=0,x=null,y=null;"
+                  b"function s(v,u){if(u)last=Date.now();fetch('/api/booru_presence',{method:'POST',keepalive:true,headers:{'Content-Type':'application/json'},"
+                  b"body:JSON.stringify({id:id,state:v,used:!!u})}).catch(function(){});}"
+                  b"function use(e){if(e.type==='mousemove'){var m=x!==null&&(e.screenX!==x||e.screenY!==y);x=e.screenX;y=e.screenY;if(!m)return;}"
+                  b"if(Date.now()-last>3000)s('open',true);}"
+                  b"['mousemove','mousedown','keydown','wheel','touchstart','dragover'].forEach(function(n){addEventListener(n,use,{capture:true,passive:true});});"
+                  b"s('open',true);setInterval(function(){s('open',false);},20000);"
+                  b"addEventListener('pagehide',function(){s('closed',true);});addEventListener('pageshow',function(e){if(e.persisted)s('open',true);});})();</script>")
 _presence_lock = threading.Lock()
 _pending_lock = threading.Lock()   # local/page_pending.jsonl
-_pages = {}            # page id -> (time of its last ping, tool key)
+_pages = {}            # page id -> (time of its last ping, tool key, last time the person touched it)
 _uses = {}             # tool key -> last time it USED the shared files (a lookup / a save: tools/shared/tagmanager_booru_core.js)
 
 
@@ -517,25 +523,28 @@ def _pauses(key):
     return bool((CONFIG.get('autofill_pause') or {}).get(key, True))
 
 
-def presence_touch(key, page_id=None, closing=False):
+def presence_touch(key, page_id=None, closing=False, used=True):
     now = time.time()
     with _presence_lock:
         if page_id:
             if closing:
                 _pages.pop(page_id, None)
             else:
-                _pages[page_id] = (now, key)
-        _uses[key] = now
+                old = _pages.get(page_id)
+                _pages[page_id] = (now, key, now if used else (old[2] if old else 0.0))
+        if used:
+            _uses[key] = now
 
 
 def presence_state():
-    """Active while a tool that pauses the auto-fill (see 'autofill_pause') pinged recently or touched the files in the
-    last few seconds (a page that is closing still writes its caches): the auto-fill worker stops downloading then."""
+    """Active while a tool that pauses the auto-fill (see 'autofill_pause') is being used: the person touched its page in the
+    last 'idle_resume_minutes' (0 = as long as the page is open), or it used the files in the last few seconds (a long task,
+    a page that is closing and still writes its caches). The auto-fill worker stops downloading then."""
     now = time.time()
     grace = float((CONFIG.get('booru_autofill') or {}).get('idle_grace_seconds', 20))
     with _presence_lock:
-        for k, (t, _) in list(_pages.items()):
-            if now - t > PRESENCE_TTL:
+        for k, v in list(_pages.items()):
+            if now - v[0] > PRESENCE_TTL:
                 del _pages[k]
         mt = {}
         for name in WATCHED_FILES:                                # lets a page notice that the worker saved newer data
@@ -544,7 +553,11 @@ def presence_state():
             except OSError:
                 pass
         last = max((t for k, t in _uses.items() if _pauses(k)), default=0.0)
-        return {'active': any(_pauses(k) for _, k in _pages.values()) or (now - last) < grace, 'pages': len(_pages),
+        idle = 60.0 * float((CONFIG.get('booru_autofill') or {}).get('idle_resume_minutes', 5))
+        touched = [t for _, k, t in _pages.values() if _pauses(k)]
+        held = bool(touched) and (idle <= 0 or now - max(touched) < idle)
+        return {'active': held or (now - last) < grace, 'pages': len(_pages),
+                'resume_in': round(max(idle - (now - max(touched)), 0)) if held and idle > 0 else None,   # seconds until the auto-fill resumes
                 'idle_for': round(now - last, 1) if last else None, 'pid': os.getpid(),
                 # only an import rewrites the database files: the pages wait for that, not for the downloads
                 'worker': 'working' if AUTOFILL.get('merging') else 'idle', 'mtimes': mt}
@@ -803,6 +816,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return
         if route == '/api/server_status':
             return self._reply(200, json.dumps(server_status(), ensure_ascii=False).encode('utf-8'))
+        if route == '/api/update_check':
+            return self._update('check')
         if route == '/api/models_info':
             return self._reply(200, json.dumps({'dir': 'models', 'exists': os.path.isdir(MODELS_DIR)}).encode('utf-8'))
         if route == '/api/models_list':
@@ -1069,12 +1084,36 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 return self._reply(200, b'{"status": "success"}')
             key = self._caller_tool()
             if key and data.get('state') in ('open', 'closed') and data.get('id'):   # heartbeat of a tool page (TOOL_HEARTBEAT)
-                presence_touch(key, str(data['id'])[:64], closing=data['state'] == 'closed')
+                presence_touch(key, str(data['id'])[:64], closing=data['state'] == 'closed', used=bool(data.get('used', True)))
             elif key:                                              # 'use' = it is looking tags up / saving them right now
                 presence_touch(key)
             self._reply(200, b'{"status": "success"}')
         except Exception:
             self._reply(400, b'{"status": "error"}')
+
+    def _update(self, action):
+        """"Check update" of the index: compare with GitHub / replace the files that differ and restart. Logic lives in updater.py."""
+        try:
+            import updater
+            if action == 'check':
+                log('INFO', 'Checking for updates on GitHub...')
+                r = updater.check(ROOT)
+                n = len(r['changed']) + len(r['new'])
+                log('INFO', 'Update check: ' + ('{} file(s) differ from GitHub'.format(n) if n else 'the files are the same as on GitHub'))
+                return self._reply(200, json.dumps(r).encode('utf-8'))
+            if AUTOFILL.get('merging'):
+                return self._reply(409, b'{"status": "error", "message": "The downloads are being imported. Try again in a moment."}')
+            presence_state()                                       # drops pages that stopped pinging
+            if _pages:
+                return self._reply(409, b'{"status": "error", "message": "Close the tool tabs first, then update."}')
+            r = updater.apply(ROOT)
+            log('INFO', 'Updated {} file(s) from GitHub. Previous versions: {}'.format(r['updated'], r['backup'] or '-'))
+            self._reply(200, json.dumps(r).encode('utf-8'))
+            RESTART['due'] = True
+            threading.Timer(0.5, httpd.shutdown).start()           # after this answer was sent: the main thread saves and restarts
+        except Exception as e:
+            log('FAILED', 'Update: {}'.format(e))
+            self._reply(500, json.dumps({'status': 'error', 'message': str(e)}).encode('utf-8'))
 
     def _client_log(self):
         """Errors of the open pages (tools/tagmanager/client_error_log.js) printed in the cmd."""
@@ -1133,6 +1172,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return self._presence_post()
         if route == '/api/booru_pending':
             return self._pending_post()
+        if route == '/api/update_apply':
+            return self._update('apply')
         if route == '/api/autofill_control':
             try:
                 n = int(self.headers.get('Content-Length', 0))
@@ -1312,7 +1353,7 @@ def _resolve_in_root(data, need_file):
 
 class Server(http.server.ThreadingHTTPServer):
     daemon_threads = True
-    allow_reuse_address = False  # on Windows, True allows two servers on the same port
+    allow_reuse_address = os.name != 'nt'  # on Windows, True allows two servers on the same port
 
 
 def open_browser():
@@ -1455,11 +1496,14 @@ def ask(prompt):
 def bind_server():
     """Starts the server; if the port is busy, asks what to do instead of just failing."""
     global PORT
+    retry_until = time.time() + (15 if os.environ.get('MODULAR_NO_BROWSER') else 0)   # a restart: the old server may need a moment to free the port
     while True:
         try:
             return Server(('127.0.0.1', PORT), Handler)
         except OSError:
-            pass
+            if time.time() < retry_until:
+                time.sleep(0.5)
+                continue
         owners = find_port_owner(PORT)
         log('WARN', 'Port {} is already in use.'.format(PORT))
         for pid, name in owners:
@@ -1508,6 +1552,7 @@ def bind_server():
 
 WARMUP = {'state': 'off', 'detail': {}}
 AUTOFILL = {'proc': None}
+RESTART = {'due': False}               # set by the update button: leave with RESTART_CODE, the .bat starts the new version
 
 
 def _warmup():
@@ -1662,9 +1707,9 @@ threading.Thread(target=_warmup, name='warmup', daemon=True).start()
 merge_fill()                                       # imports what was downloaded, then starts the worker (pages wait meanwhile)
 atexit.register(stop_autofill)
 threading.Timer(0.5, open_browser).start()
-try:
-    httpd.serve_forever()
-except KeyboardInterrupt:
+
+
+def shut_down():
     log('INFO', 'Stopping (saving pending files)...')
     stop_autofill()
     WRITER.wait(timeout=30)
@@ -1673,6 +1718,16 @@ except KeyboardInterrupt:
     except Exception:
         pass
     log('INFO', 'Server stopped.')
+
+
+try:
+    httpd.serve_forever()
+    if RESTART['due']:                                 # serve_forever only returns by itself after an update
+        shut_down()
+        log('INFO', 'Restarting with the new version...')
+        sys.exit(RESTART_CODE)
+except KeyboardInterrupt:
+    shut_down()
     if wait_restart_key():
         log('INFO', 'Restarting...')
         answer_batch_prompt()

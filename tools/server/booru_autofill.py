@@ -3,7 +3,7 @@
 
 Started by tools/server/server_max.py as a SEPARATE process (so it never slows the web server down).
 It is the server-side twin of the "Auto-fill when idle" option of Tag Manager / Prompt Helper
-(tools/shared/booru_shared.js + tagmanager_booru_core.js), with one difference: it works while NO page is open.
+(tools/shared/booru_shared.js + tagmanager_booru_core.js), with one difference: it works while no page is being used.
 
   1. fills in what the saved tags still lack (counts, category, alias check, wiki flag, wiki text per the
      "Wiki text" mode of the Tag Interrogator: off / short / full);
@@ -27,8 +27,9 @@ Files it writes (same format the pages use): local/danbooru_cache.json, local/e6
 local/wiki_full.json, local/unknown_tags.json, local/autofill_state.json (+ the cursor key in user_config.json).
 
 Safety:
-  - it asks the server (GET /api/booru_presence) every 2 s and, as soon as a page that uses these files is open
-    (or was open a few seconds ago), it saves, drops everything from memory and waits. Pages are never edited behind;
+  - it asks the server (GET /api/booru_presence) every 2 s and, as soon as a page that pauses it is being USED
+    (mouse, keyboard, a tag lookup...), it saves, drops everything from memory and waits. A page that is only open and was not
+    touched for "idle_resume_minutes" does not hold it. Pages are never edited behind;
   - before writing a file it checks that the file was not changed by someone else since it was read;
   - the first write of the day makes the same daily copy as the server (local/backups/YYYY-MM-DD/);
   - a refused request (HTTP 429/403/5xx, no connection) puts the site on standby (1 -> 1.5 -> 2 min) and the SAME
@@ -81,6 +82,7 @@ DEFAULTS = {
     'crawl_catalog': True,             # step 3: add tags that are not in the cache yet
     'wiki_mode': 'auto',               # 'auto' = same as the Tag Interrogator option (dbp-wiki-mode); or 'off' / 'short' / 'full'
     'idle_grace_seconds': 20,          # after a page closes (or touches the files) the worker waits this long (read by the server)
+    'idle_resume_minutes': 5,          # a tool page is open but was not touched (mouse / keyboard) for this long: the worker downloads until it is used again (read by the server; 0 = never while a tool is open)
     'batch_size': 20,
     'auto_pace': True,                 # True = the worker chooses the delay between requests, the re-check time and the amounts by itself (the numbers of this file are only the starting point)
     'sweep_limit': 200,                # rows per request of the id sweep (the sites accept up to 320)
@@ -837,6 +839,7 @@ class Filler:
         self.app_read = 0.0
         self.logged = 0.0
         self.session = {s: {'filled': 0, 'added': 0} for s in SITES}
+        self.got = {s: 0 for s in SITES}               # tags downloaded since this worker started (the number of the "Downloading" line)
         # --- one thread per site
         self.halt = threading.Event()                  # set = every site thread must stop what it is doing
         self.cv = threading.Condition()
@@ -1284,6 +1287,7 @@ class Filler:
             if k in self.cache(sid):
                 self.session[sid]['linked'] = self.session[sid].get('linked', 0) + 1
                 self.session[sid]['added'] += 1
+                self.got[sid] += 1
                 e = self.store.wiki_get(sid, k)
                 if e and e.get('m') != 's':
                     for n in wiki_links(e.get('t')):
@@ -1443,6 +1447,7 @@ class Filler:
         if rows:
             if name == 'aliases':
                 added = self.sweep_add_aliases(sid, rows)
+                self.got[sid] += added                          # an alias is complete at once; a new tag is counted when its data is filled in
             else:
                 added = self.sweep_add_tags(sid, rows, name == 'deprecated')
                 if name == 'deprecated' and not any(r.get('is_deprecated') for r in rows):
@@ -1468,8 +1473,6 @@ class Filler:
             st['top'] = max(st.get('top') or 0, st.get('pass_top') or 0)
             st['next'] = SWEEP_BIG
             log('{}: {} sweep finished ({:+,} new in the last page)'.format(site, name, added), 'SWEEP')
-        elif added or (len(ids) and (st['next'] // 1000) % 50 == 0):
-            log('{}: {} sweep at id {:,} (+{:,} new in this page)'.format(site, name, st['next'], added), 'SWEEP')
         self.sweep_save(sid, name, st)
         self.sleep(self.delay(sid))
 
@@ -1581,6 +1584,7 @@ class Filler:
                     self.fails[sid][k] = self.fails[sid].get(k, 0) + 1
                 else:
                     self.session[sid]['filled'] += 1
+                    self.got[sid] += 1
             did += len(batch)
         elif cfg.get('follow_wiki_links', True) and self.wiki_mode() == 'full' and (self.frontier[sid] is None or self.frontier[sid]) \
                 and self.link_step(sid, bs):
@@ -1663,11 +1667,7 @@ class Filler:
                 now = time.time()
                 if now - self.logged > 60:
                     self.logged = now
-                    log('D: {} to fill, {} linked left, +{} new / {} filled{} - e621: {} to fill, {} linked left, +{} new / {} filled{} - catalog page D{} / e{}'.format(
-                        len(self.queue['danbooru'] or []), len(self.frontier['danbooru'] or []), self.session['danbooru']['added'], self.session['danbooru']['filled'],
-                        ' (done)' if self.done['danbooru'] else '',
-                        len(self.queue['e621'] or []), len(self.frontier['e621'] or []), self.session['e621']['added'], self.session['e621']['filled'],
-                        ' (done)' if self.done['e621'] else '', self.cursor['danbooru'], self.cursor['e621']))
+                    log('Downloading - Danbooru: {:,} | e621: {:,}'.format(self.got['danbooru'], self.got['e621']))
                 time.sleep(1)
         except BaseException:
             self.halt.set()
@@ -1755,7 +1755,7 @@ def main():
 
     PROXY['port'] = a.port
     gate = Gate(a.port, a.server_pid, stop_file, wake_file)
-    gate.allow_use = lambda: False                          # downloads only while no tool page is open
+    gate.allow_use = lambda: False                          # downloads only while no tool page is being used
     temp_dir = os.path.join(local, TEMP_DIR)
 
     def temp_pending():
@@ -1769,7 +1769,7 @@ def main():
         except OSError:
             return False
     filler = Filler(root, gate, cfg_fn)
-    log('Auto-fill worker started (it pauses while a tool selected in the index is open; downloads wait in the temporary files)')
+    log('Auto-fill worker started (it pauses while a tool selected in the index is being used; downloads wait in the temporary files)')
     try:
         os.remove(wake_file)
     except OSError:
@@ -1833,14 +1833,15 @@ def main():
                     gate.woken()
                     next_at = (time.time() + mins * 60) if mins > 0 else float('inf')
             except Paused:
-                filler.release('A tool page is open - auto-fill paused')
+                set_status('paused')
+                filler.release('A tool is being used - auto-fill paused')
                 while True:
                     try:
                         gate.sleep(2)
                         break
                     except Paused:
                         time.sleep(2)
-                log('No tool page is open any more - auto-fill resumes')
+                log('The tools are not being used any more - auto-fill resumes')
             except Off:
                 filler.release('Auto-fill was switched off')
                 gate.sleep(10)

@@ -258,7 +258,7 @@
             if (!S.on) setStatus('');
             else if (!a.running) setStatus('on — the server worker is not running (restart the server)');
             else if (f.worker === 'working') setStatus('on — the server is filling in the background · catalog page D' + (cur.danbooru || 1) + (window.showE621 !== false ? ' / e6 ' + (cur.e621 || 1) : ''));
-            else if (f.active) setStatus('on — paused while a tool uses the tag databases');
+            else if (f.active) setStatus('on — paused while a tool is being used');
             else setStatus('on — the server has nothing to do right now (checks again every 10 min)');
         } catch (e) { /* the server is busy or restarting: keep the last status */ }
     }
