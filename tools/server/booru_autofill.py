@@ -83,7 +83,7 @@ DEFAULTS = {
     'danbooru': True,
     'e621': True,
     'follow_wiki_links': True,         # step 2: download the tags that the saved wiki texts link to (needs wiki mode "full")
-    'link_max_new': 0,                 # stop following links after this many new tags per site (0 = no limit)
+    'link_max_new': 0,                 # links followed from EACH wiki text, its first N (0 = all of them); the tags found do the same
     'crawl_catalog': True,             # step 3: add tags that are not in the cache yet
     'wiki_mode': 'auto',               # 'auto' = same as the Tag Interrogator option (dbp-wiki-mode); or 'off' / 'short' / 'full'
     'idle_grace_seconds': 20,          # after a page closes (or touches the files) the worker waits this long (read by the server)
@@ -1263,6 +1263,13 @@ class Filler:
     def wanted_link(self, sid, k):
         return bool(k) and not k.startswith('nl:') and k not in self.cache(sid) and k not in self.skip[sid] and not self.is_unknown(sid, k)
 
+    def web_links(self, key, text):
+        """The links followed from one wiki text: its first N (all of them when the limit is 0).
+        Always the same ones, so a restart does not move on to the next N of a wiki that was already followed."""
+        links = [n for n in wiki_links(text) if n != key]
+        limit = int(self.cfg().get('link_max_new', 0) or 0)
+        return links[:limit] if limit > 0 else links
+
     def build_frontier(self, sid):
         """Everything is read from the saved files, so a restart (or the page) never loses the place: the list is rebuilt
         from the wiki texts and only contains links that are still not saved."""
@@ -1270,17 +1277,14 @@ class Filler:
         for key, e in self.store.wiki[sid].items():
             if e.get('m') == 's' or broken_summary(e):
                 continue                                         # short texts have no links
-            for n in wiki_links(e.get('t')):
-                if n != key and n not in found and self.wanted_link(sid, n):
+            for n in self.web_links(key, e.get('t')):
+                if n not in found and self.wanted_link(sid, n):
                     found[n] = True
         self.frontier[sid] = list(found)
         self.in_frontier[sid] = set(found)
         return self.frontier[sid]
 
     def link_step(self, sid, bs):
-        limit = int(self.cfg().get('link_max_new', 0) or 0)
-        if limit and self.session[sid].get('linked', 0) >= limit:
-            return 0
         if self.frontier[sid] is None:
             self.build_frontier(sid)
             if self.frontier[sid]:
@@ -1308,12 +1312,11 @@ class Filler:
         self.wiki_batch(sid, [k for k in batch if k in self.cache(sid)])
         for k in batch:
             if k in self.cache(sid):
-                self.session[sid]['linked'] = self.session[sid].get('linked', 0) + 1
                 self.session[sid]['added'] += 1
                 e = self.store.wiki_get(sid, k)
                 if e and e.get('m') != 's':
-                    for n in wiki_links(e.get('t')):
-                        if n != k and n not in self.in_frontier[sid] and self.wanted_link(sid, n):
+                    for n in self.web_links(k, e.get('t')):
+                        if n not in self.in_frontier[sid] and self.wanted_link(sid, n):
                             fr.append(n)
                             self.in_frontier[sid].add(n)
             elif k not in self.skip[sid] and not self.is_unknown(sid, k):   # the request failed: try again later, but not forever
