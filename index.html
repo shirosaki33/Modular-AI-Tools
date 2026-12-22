@@ -156,7 +156,7 @@
         <label><input type="checkbox" data-k="booru_autofill.danbooru"> Danbooru</label>
         <label><input type="checkbox" data-k="booru_autofill.e621"> e621</label>
         <label title="Downloads the tags that the saved wiki texts link to ([[long hair]]) and follows their links in turn. Needs wiki text = full."><input type="checkbox" data-k="booru_autofill.follow_wiki_links"><span>Follow links of the saved wiki texts<span class="note">Same job as “Fill wiki (recursive)”, but it never loses its place.</span></span></label>
-        <label class="row" title="0 = no limit">Max. new tags from links (per site)<input type="number" min="0" data-k="booru_autofill.link_max_new"></label>
+        <label class="row" title="Total number of tags downloaded from wiki links, for each site. 0 = no limit">Limit of tags from wiki links, per site (0 = no limit)<input type="number" min="0" data-k="booru_autofill.link_max_new"></label>
         <label title="When nothing is left to fill, walks each site's tag list from the most used tag down and adds the tags that are not saved yet."><input type="checkbox" data-k="booru_autofill.crawl_catalog"> Add new tags from the site catalog</label>
         <label class="row" title="auto = same as the “Wiki text” option of the Tag Interrogator">Wiki text
             <select data-k="booru_autofill.wiki_mode"><option value="auto">Same as the app</option><option value="off">Off</option><option value="short">Short</option><option value="full">Full</option></select></label>
@@ -230,7 +230,7 @@
                     <li><b>Re-check when up to date (min):</b> when everything is filled, the worker looks again for new tags after this many minutes (default 10). <code>0</code> = never by itself, only with Check now.</li>
                     <li><b>Danbooru / e621:</b> choose which sites are filled.</li>
                     <li><b>Follow links of the saved wiki texts:</b> wiki texts link to other tags (<code>[[long hair]]</code>). The worker downloads the linked tags that are not saved yet (count, category, wiki and text) and follows their links in turn. It is the same job as <i>Fill wiki (recursive)</i>, but it never loses its place: the list of pending links is rebuilt from the saved texts each time. It needs <b>Wiki text</b> to be <i>Full</i>. Wiki pages that are not tags are remembered and not asked again.</li>
-                    <li><b>Max. new tags from links (per site):</b> stops following links after this many new tags. <code>0</code> means no limit.</li>
+                    <li><b>Limit of tags from wiki links, per site:</b> stops downloading linked tags after this many. It is a quantity, not a link depth. <code>0</code> means no limit.</li>
                     <li><b>Add new tags from the site catalog:</b> when nothing else is left, walks each site's tag list from the most used tag down and adds the tags that are not saved yet.</li>
                     <li><b>Wiki text:</b> how much of each wiki is saved. <i>Same as the app</i> follows the option in Tag Interrogator, <i>Off</i> saves none, <i>Short</i> saves a summary, <i>Full</i> saves the complete text (needed for following links; makes <code>wiki_full.json</code> grow).</li>
                     <li><b>Resume after tag use (s):</b> how long to wait after the last time a tool used tags before the worker starts again.</li>
