@@ -816,18 +816,38 @@ function _loadFolderLevel(targetHandle, level, onSubdirs) {
     const isStale = () => seq !== _loadSeq;
     const depth = Math.max(1, Math.min(window.TM_MAX_FOLDER_DEPTH, window.tmFolderDepth || 3));
     const root = window.rootHandle;
-    const preview = (onSubdirs && level < depth && window.tmDirCache)
-        ? window.tmDirCache.get(root, targetHandle).then(m => { if (m && m.size && !isStale()) onSubdirs(m); return m; }).catch(() => null)
-        : Promise.resolve(null);
+    // names only, started right away: it waits neither for the load in progress nor for the config files
+    let listed = false;
+    if (onSubdirs && level < depth && window.tmDirCache)
+        window.tmDirCache.get(root, targetHandle).then(m => { if (m && m.size && !listed && !isStale()) onSubdirs(m); }).catch(() => {});
+    const listing = _listFolder(targetHandle).then(l => {
+        listed = true;
+        if (!isStale() && level < depth) {
+            if (onSubdirs) onSubdirs(l.subdirs);
+            if (window.tmDirCache) window.tmDirCache.set(root, targetHandle, l.subdirs);
+        }
+        return l;
+    });
+    listing.catch(() => {});              // reported by _readFolderLevel
     const run = _loadChain.then(async () => {
-        await preview;
-        if (!isStale()) await _readFolderLevel(targetHandle, level, onSubdirs, isStale, root);
+        if (!isStale()) await _readFolderLevel(targetHandle, level, listing, isStale);
     });
     _loadChain = run.catch(() => {});
     return run;
 }
 
-async function _readFolderLevel(targetHandle, level, onSubdirs, isStale, root) {
+// One pass over the names of a folder (no file is opened).
+async function _listFolder(dir) {
+    const out = { files: [], psds: [], subdirs: new Map() };
+    for await (const entry of dir.values()) {
+        if (entry.kind === 'file' && entry.name.match(/\.(png|jpg|jpeg|webp)$/i)) out.files.push(entry);
+        else if (entry.kind === 'file' && /\.(psd|psb|xcf)$/i.test(entry.name)) out.psds.push(entry);   // PSD / PSB / XCF Import (tagmanager_psd.js)
+        else if (entry.kind === 'directory' && !window.isSystemDirName(entry.name)) out.subdirs.set(entry.name, entry);
+    }
+    return out;
+}
+
+async function _readFolderLevel(targetHandle, level, listing, isStale) {
     // Corpo protegido: em caso de erro, avisa e ainda chama finishLoading()
     // para a UI nunca ficar num estado travado/mudo.
     try {
@@ -842,23 +862,7 @@ async function _readFolderLevel(targetHandle, level, onSubdirs, isStale, root) {
         revokeImageFileUrls(imageFiles);
         imageFiles = []; masterTagSet.clear(); masterSelectedTags.clear(); activeSelectedTags.clear(); selectedIndices.clear();
 
-        const fileEntries = [];
-        const psdEntries = [];
-        const subdirs = new Map();
-        const depth = Math.max(1, Math.min(window.TM_MAX_FOLDER_DEPTH, window.tmFolderDepth || 3));
-        for await (const entry of targetHandle.values()) {
-            if (entry.kind === 'file' && entry.name.match(/\.(png|jpg|jpeg|webp)$/i)) {
-                fileEntries.push(entry);
-            } else if (entry.kind === 'file' && /\.(psd|psb|xcf)$/i.test(entry.name)) {
-                psdEntries.push(entry);   // PSD / PSB / XCF Import (tagmanager_psd.js)
-            } else if (entry.kind === 'directory' && level < depth && !window.isSystemDirName(entry.name)) {
-                subdirs.set(entry.name, entry);
-            }
-        }
-        if (!isStale() && level < depth) {                // as soon as the folder is listed
-            if (onSubdirs) onSubdirs(subdirs);
-            if (window.tmDirCache) window.tmDirCache.set(root, targetHandle, subdirs);
-        }
+        const { files: fileEntries, psds: psdEntries } = await listing;
         const configNeedsSave = await window.processImageEntriesBatched(fileEntries, targetHandle, 20, isStale);
         if (isStale()) { window._tmFolderLoading = false; return; }
         if (configNeedsSave) await window.saveDatasetConfig(targetHandle);
@@ -911,7 +915,24 @@ window.loadSubDir = async function(n) {
     _clearLevelsFrom(n + 1);
     const next = n + 1 <= window.TM_MAX_FOLDER_DEPTH ? _subSelect(n + 1, true) : null;
     if (next) next.innerHTML = `<option value="">-- [ ${_escOpt(val)} ] --</option>`;
-    await _loadFolderLevel(window.subHandles[n].get(val), n, next ? (subdirs => _showSubdirSelect(next, window.subHandles[n + 1], subdirs)) : null);
+    let target = window.subHandles[n].get(val);
+    if (!target) {                        // chosen from the saved list, before the disk listing arrived
+        const seq = ++_loadSeq;           // (also cancels the load in progress)
+        try {
+            target = n > 1 ? window.subHandles[n - 1].get(_subSelect(n - 1, false).value) : window.rootHandle;
+            if (!target) throw new Error('parent folder not available');
+            target = await target.getDirectoryHandle(val);
+        } catch (e) {
+            console.warn('Folder not found:', val, e);
+            if (seq !== _loadSeq) return;
+            if (window.showAlert) window.showAlert(`Folder "${val}" was not found on disk. Refreshing the list…`, 'warn');
+            if (n <= 1) await window.loadGallery(window.rootHandle); else { sel.value = ''; await window.loadSubDir(n - 1); }
+            return;
+        }
+        if (seq !== _loadSeq) return;     // another folder was chosen meanwhile
+        window.subHandles[n].set(val, target);
+    }
+    await _loadFolderLevel(target, n, next ? (subdirs => _showSubdirSelect(next, window.subHandles[n + 1], subdirs)) : null);
 };
 window.loadSubDir1 = () => window.loadSubDir(1);
 window.loadSubDir2 = () => window.loadSubDir(2);
@@ -945,14 +966,33 @@ window.tmOpenFolderPath = async function (root, path) {
     window._tmSkipHistory = true;
     try {
         if (!path || !path.length) { await window.loadGallery(root); return true; }
-        await window.loadGallery(root);
-        for (let i = 0; i < path.length && i < window.TM_MAX_FOLDER_DEPTH; i++) {
-            const sel = _subSelect(i + 1, false);
-            if (!sel || !window.subHandles[i + 1].has(path[i])) return i > 0;
+        // Straight to the dataset: the folders on the way only have their NAMES listed (for the dropdowns);
+        // images, captions and configs are read only in the last one.
+        try {
+            if (typeof window.saveAllImages === 'function') await window.saveAllImages(true);
+            if (window.TM && typeof window.TM.flushDatasetConfig === 'function') await window.TM.flushDatasetConfig();
+        } catch (e) { console.warn('Saving before folder change failed:', e); }
+        window.rootHandle = root;
+        _clearLevelsFrom(1);
+        document.getElementById('btn-refresh').style.display = 'inline-block';
+        const seq = ++_loadSeq, depth = Math.max(1, Math.min(window.TM_MAX_FOLDER_DEPTH, window.tmFolderDepth || 3));
+        let dir = root, opened = 0;
+        for (let i = 0; i < path.length && i < depth; i++) {
+            let subdirs;
+            try { subdirs = (await _listFolder(dir)).subdirs; }
+            catch (e) { console.warn('Listing folder failed:', e); break; }
+            if (seq !== _loadSeq) return true;             // another folder was chosen meanwhile
+            const sel = _subSelect(i + 1, true);
+            _showSubdirSelect(sel, window.subHandles[i + 1], subdirs, i ? `<option value="">-- [ ${_escOpt(path[i - 1])} ] --</option>` : '<option value="">-- Root --</option>');
+            if (window.tmDirCache) window.tmDirCache.set(root, dir, subdirs);
+            if (!subdirs.has(path[i])) break;
             sel.value = path[i];
-            await window.loadSubDir(i + 1);
+            dir = subdirs.get(path[i]);
+            opened = i + 1;
         }
-        return true;
+        if (opened) await window.loadSubDir(opened);
+        else await window.loadGallery(root);
+        return opened > 0;
     } finally { window._tmSkipHistory = false; }
 };
 

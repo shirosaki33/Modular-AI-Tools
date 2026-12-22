@@ -32,6 +32,76 @@
    downloaded again before the import.
    Records: { s: 'danbooru'|'e621', o: 'c'|'cx'|'u'|'w'|'wx', k, e?, v? }
 ========================================================================= */
+/* =========================================================================
+   BIG JSON LOADER — reads the big local/*.json files without freezing the page
+   ---------------------------------------------------------------------
+   danbooru_cache + e621_cache + wiki_full are hundreds of MB: parsing them on the page thread froze the
+   whole interface for several seconds on every start. Now a Web Worker downloads and parses the file and
+   hands it over in small blocks; the page keeps answering clicks between blocks.
+       MATBigJson(url, { prepare, perBlock }, (part, group) => {...}) -> Promise<{ ok, status }>
+   prepare: self-contained function run in the worker, json -> { group: object } (default: one group '').
+   part: a piece of the group's object. Rejects when the server cannot be reached or the JSON is broken.
+   If a worker cannot be created the file is read on the page, as before.
+========================================================================= */
+(function () {
+    if (window.MATBigJson) return;
+    const asOne = json => ({ '': json });
+    function workerMain(prepare, per) {
+        let go = null;
+        const next = () => new Promise(r => { go = r; });
+        self.onmessage = async ev => {
+            if (ev.data === 'next') { if (go) { const g = go; go = null; g(); } return; }
+            try {
+                const res = await fetch(ev.data.url, { cache: 'no-store' });
+                if (!res.ok) { self.postMessage({ done: true, ok: false, status: res.status }); return; }
+                const groups = prepare(await res.json());
+                for (const g of Object.keys(groups)) {
+                    const src = groups[g] || {}, keys = Object.keys(src);
+                    for (let i = 0; i < keys.length; i += per) {
+                        const part = {};
+                        for (let j = i; j < i + per && j < keys.length; j++) part[keys[j]] = src[keys[j]];
+                        const ack = next();
+                        self.postMessage({ g, text: JSON.stringify(part) });
+                        await ack;
+                    }
+                }
+                self.postMessage({ done: true, ok: true, status: res.status });
+            } catch (e) { self.postMessage({ done: true, error: String((e && e.message) || e) }); }
+        };
+    }
+    async function onPage(url, prepare, onPart) {
+        const res = await fetch(url, { cache: 'no-store' });
+        if (!res.ok) return { ok: false, status: res.status };
+        const groups = prepare(await res.json());
+        Object.keys(groups).forEach(g => onPart(groups[g] || {}, g));
+        return { ok: true, status: res.status };
+    }
+    window.MATBigJson = function (url, opts, onPart) {
+        const prepare = (opts && opts.prepare) || asOne, per = (opts && opts.perBlock) || 2500;
+        const abs = new URL(url, location.href).href;
+        let worker, src;
+        try {
+            src = URL.createObjectURL(new Blob([`(${workerMain})(${prepare}, ${per});`], { type: 'text/javascript' }));
+            worker = new Worker(src);
+        } catch (e) { if (src) URL.revokeObjectURL(src); return onPage(abs, prepare, onPart); }
+        return new Promise((resolve, reject) => {
+            let started = false;
+            const end = fn => { worker.terminate(); URL.revokeObjectURL(src); fn(); };
+            worker.onmessage = ev => {
+                const d = ev.data; started = true;
+                if (d.done) { end(() => d.error ? reject(new Error(d.error)) : resolve({ ok: d.ok, status: d.status })); return; }
+                try { onPart(JSON.parse(d.text), d.g); } catch (e) { end(() => reject(e)); return; }
+                worker.postMessage('next');
+            };
+            worker.onerror = ev => {
+                if (ev && ev.preventDefault) ev.preventDefault();
+                end(() => started ? reject(new Error((ev && ev.message) || 'worker error')) : resolve(onPage(abs, prepare, onPart)));
+            };
+            worker.postMessage({ url: abs });
+        });
+    };
+})();
+
 (function () {
     if (window.BooruPending) return;
     const isLocal = () => (typeof window.MAT_IS_LOCAL === 'boolean') ? window.MAT_IS_LOCAL
@@ -109,25 +179,30 @@
     let dirty = false;
     const snap = {};             // site -> Map(tag -> entry already saved): only what differs is sent
 
+    const bySite = json => ({ danbooru: json && json.danbooru, e621: json && json.e621 });   // runs in the worker
+
     async function load() {
         if (!isLocal()) return;
         if (loadPromise) return loadPromise;
         loadPromise = (async () => {
             try {
-                const res = await fetch('/' + FILE + '?t=' + Date.now(), { cache: 'no-store' });
-                let disk = null;
-                if (res.ok) { disk = await res.json(); loadOk = true; }
-                else if (res.status === 404) { disk = {}; loadOk = true; }   // no file yet: nothing to lose
-                if (loadOk) {
+                const disk = {}, saved = {};
+                SITES.forEach(s => { disk[s] = {}; saved[s] = new Map(); });
+                const res = await window.MATBigJson('/' + FILE + '?t=' + Date.now(), { prepare: bySite, perBlock: 1000 }, (part, s) => {
+                    if (!disk[s]) return;
+                    for (const k in part) { disk[s][k] = part[k]; saved[s].set(k, part[k]); }
+                });
+                if (res.ok || res.status === 404) {                              // 404 = no file yet: nothing to lose
                     // texts learned before the import (local/page_pending.jsonl) are applied on top of the file
                     const pending = window.BooruPending ? await window.BooruPending.load() : [];
                     SITES.forEach(s => {
-                        const d = Object.assign({}, (disk && disk[s]) || {});
-                        pending.forEach(r => { if (r.s !== s) return; if (r.o === 'w' && r.e) d[r.k] = r.e; else if (r.o === 'wx') delete d[r.k]; });
-                        snap[s] = new Map(Object.entries(d));            // what is already saved (file + pending)
+                        const d = disk[s];
+                        pending.forEach(r => { if (r.s !== s) return; if (r.o === 'w' && r.e) { d[r.k] = r.e; saved[s].set(r.k, r.e); } else if (r.o === 'wx') { delete d[r.k]; saved[s].delete(r.k); } });
+                        snap[s] = saved[s];                              // what is already saved (file + pending)
                         // what was saved in memory before the file finished loading wins
                         data[s] = Object.assign(d, data[s]);
                     });
+                    loadOk = true;
                 }
             } catch (e) { /* server not reachable: loadOk stays false */ }
             if (!loadOk) loadPromise = null;   // allow another attempt
@@ -207,11 +282,9 @@
     /* The server's auto-fill may have saved new texts since this page loaded the file: take what is missing here (or newer),
        never replace a full text by a short one, never remove anything. */
     async function pullFromDisk() {
-        const res = await fetch('/' + FILE + '?t=' + Date.now(), { cache: 'no-store' });
-        if (!res.ok) return;
-        const json = await res.json();
-        SITES.forEach(s => {
-            const disk = (json && json[s]) || {}, mem = data[s];
+        await window.MATBigJson('/' + FILE + '?t=' + Date.now(), { prepare: bySite, perBlock: 1000 }, (disk, s) => {
+            const mem = data[s];
+            if (!mem) return;
             Object.keys(disk).forEach(k => {
                 const d = disk[k], m = mem[k];
                 if (!d || typeof d !== 'object') return;

@@ -30,13 +30,13 @@
     }
     const relOf = async (root, dir) => ((await root.resolve(dir)) || []).join('/');
 
-    /* Saved subfolders of dir as Map(name -> handle), or null when unknown */
+    /* Saved subfolders of dir as Map(name -> null), or null when unknown. The disk is not touched: the handle of a
+       folder is only asked for when it is opened (loadSubDir), and the disk listing replaces this list right after. */
     async function get(root, dir) {
         if (!root || !dir) return null;
         const t = await tree(root), names = t.folders[await relOf(root, dir)];
         if (!names) return null;
-        const found = await Promise.all(names.map(n => dir.getDirectoryHandle(n).then(h => [n, h], () => null)));
-        return new Map(found.filter(Boolean));     // folders that no longer exist are skipped
+        return new Map(names.map(n => [n, null]));
     }
 
     async function set(root, dir, subdirs) {

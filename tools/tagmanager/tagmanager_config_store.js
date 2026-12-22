@@ -76,7 +76,6 @@
             if (path.some(seg => SYS.has(seg))) { negCache.set(dir, gen); return null; }   // _archive/… keeps its files
             const loc = { root, path };
             posCache.set(dir, loc);
-            scheduleRepair(root);
             return loc;
         }
         negCache.set(dir, gen);
@@ -120,9 +119,12 @@
     /* ---------- FAILSAFE: a dataset renamed / moved outside the app ----------
        Every folder of _store_configs gets a _fingerprint.json: the names of up to 10 images of the
        dataset + the first tag of each one's caption. When a dataset has no config in the store
-       (new path) or a store folder points to a path that no longer exists (orphan), the
-       fingerprints are compared with the image names / first tags of the folders of the root, and
-       the orphan configs are moved to the folder they belong to now. */
+       (new path), the fingerprints of the orphans (store folders whose dataset path no longer exists)
+       are compared with the images of THAT dataset, and the matching configs are moved to it.
+       (2026-12) This only happens for the dataset being opened, and only when it has images and no
+       config at all. The whole root is never walked on its own (it used to be: once per session, in the
+       background, and _store_configs was read in full for every dataset that merely lacked an optional
+       file such as _pending_tags.json). A full walk only runs when the ⚙️ switch moves the files. */
     const FP_FILE = '_fingerprint.json', FP_MAX = 10;
     const IMG_RE = /\.(png|jpe?g|webp|gif|bmp|avif|psd|psb|xcf)$/i;
     const keyOf = (loc) => loc.path.join('/');
@@ -190,18 +192,21 @@
     async function orphansOf(root) {
         const out = [];
         let store; try { store = await origGetDir.call(root, STORE_DIR); } catch (e) { return out; }
-        const walk = async (dir, path) => {
-            let hasCfg = false, fp = null;
+        // the fingerprint is only read for real orphans, and sibling folders are read together
+        const walk = async (dir, path, dataset) => {      // dataset: the folder this store folder belongs to (null = gone)
+            let hasCfg = false, fpFile = null;
             const subs = [];
             for await (const e of dir.values()) {
                 if (e.kind === 'directory') subs.push(e);
                 else if (NAMES.has(e.name)) hasCfg = true;
-                else if (e.name === FP_FILE) { try { fp = JSON.parse(await (await e.getFile()).text()); } catch (x) {} }
+                else if (e.name === FP_FILE) fpFile = e;
             }
-            if (hasCfg && fp && !(await dirAt(root, path))) out.push({ dir, path, fp });
-            for (const sd of subs) await walk(sd, path.concat(sd.name));
+            if (!dataset && hasCfg && fpFile) {
+                try { out.push({ dir, path, fp: JSON.parse(await (await fpFile.getFile()).text()) }); } catch (x) {}
+            }
+            await Promise.all(subs.map(async sd => walk(sd, path.concat(sd.name), dataset ? await dirAt(dataset, [sd.name]) : null)));
         };
-        try { await walk(store, []); } catch (e) {}
+        try { await walk(store, [], root); } catch (e) {}
         return out;
     }
     async function moveStoreFolder(src, dst) {
@@ -213,12 +218,23 @@
         }
         return n;
     }
+    async function hasAnyConfig(store) {
+        if (!store) return false;
+        try { for await (const e of store.values()) if (e.kind === 'file' && NAMES.has(e.name)) return true; } catch (e) {}
+        return false;
+    }
+    async function hasImages(dir) {
+        try { for await (const e of dir.values()) if (e.kind === 'file' && IMG_RE.test(e.name)) return true; } catch (e) {}
+        return false;
+    }
     // one dataset without config in the store: is it an orphan that was renamed / moved?
     const checkedMiss = new Set();
-    async function adoptOrphanFor(loc, dir) {
+    async function adoptOrphanFor(loc, dir, store) {
         const k = loc.root.name + '|' + keyOf(loc);
         if (checkedMiss.has(k)) return false;
         checkedMiss.add(k);
+        if (await hasAnyConfig(store)) return false;      // it has its configs: only an optional file is missing
+        if (!(await hasImages(dir))) return false;        // the root or a category folder, not a dataset
         const orphans = await orphansOf(loc.root);
         if (!orphans.length) return false;
         let best = null, bestScore = 0;
@@ -231,8 +247,7 @@
         if (n && window.showAlert) window.showAlert(`🗄️ Dataset "${best.path.join('/')}" was renamed/moved to "${loc.path.join('/') || loc.root.name}": its configs (${n} file(s)) were found and moved along.`, 'success');
         return n > 0;
     }
-    // whole root: every orphan looks for its new folder (runs once per root per session, in the background)
-    const repaired = new Set();
+    // whole root: every orphan looks for its new folder (only from migrateRoot, when the user turns the ⚙️ switch on)
     async function repairRoot(root) {
         const orphans = await orphansOf(root);
         if (!orphans.length) return 0;
@@ -272,11 +287,6 @@
         try { await pruneEmpty(root, true); } catch (e) {}
         return moved;
     }
-    function scheduleRepair(root) {
-        if (!onRoot || !root || repaired.has(root)) return;
-        repaired.add(root);
-        setTimeout(() => { repairRoot(root).catch(e => console.warn('[ConfigStore] repair', e)); }, 2500);
-    }
 
     P.getFileHandle = async function (name, opts) {
         if (!NAMES.has(name)) return origGetFile.call(this, name, opts);
@@ -302,7 +312,7 @@
                 if (onRoot) writeFingerprint(loc, self, dst);
                 return h;
             }
-            if (onRoot && await adoptOrphanFor(loc, self)) {
+            if (onRoot && await adoptOrphanFor(loc, self, store)) {
                 const again = await tryGet(await storeDir(loc, false), name);
                 if (again) return again;
             }

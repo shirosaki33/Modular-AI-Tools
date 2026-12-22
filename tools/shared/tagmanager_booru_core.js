@@ -602,6 +602,7 @@
         async function siteUp() { return !window.BooruStatus || await window.BooruStatus.ensure(cfg.id); }
         function fetchCountsBatch(tags, force = false, onProgress) {
             return queueBatch(async () => {
+                await ready();          // never ask the site for what the cache file (still loading) already has
                 if (!(await siteUp())) return { fetched: 0, offline: true };
                 const now = Date.now();
                 const toFetch = tags.filter(t => {
@@ -724,6 +725,8 @@
         /* ---------- LOTE: descrição da wiki ---------- */
         function fetchWikiBatch(tags, force = false, onEachTag, onProgress) {
             return queueBatch(async () => {
+                await ready();
+                if (storeOn()) { try { await window.WikiFull.load(); } catch (e) {} }
                 if (!(await siteUp())) return { fetched: 0, found: 0, offline: true };
                 const now = Date.now();
                 const toFetch = tags.filter(t => {
@@ -1063,68 +1066,67 @@
         }
 
         /* ---------- BOOT ---------- */
-        async function boot() {
+        // The cache file arrives in blocks (MATBigJson, tagmanager_wiki_full.js): the page never freezes while it loads.
+        const readCacheFile = onPart => window.MATBigJson('/' + cfg.localFile + '?t=' + Date.now(),
+            { prepare: new Function('json', `const unpack = ${unpack}; return { '': unpack(json) };`) }, onPart);
+        const stampOf = e => Math.max(e.ts || 0, e.wikiTs || 0, e.aliasTs || 0);
+        let bootP = null;
+        const boot = () => bootP || (bootP = doBoot());
+        const ready = () => bootP ? bootP.catch(() => {}) : Promise.resolve();
+        async function doBoot() {
             if (isLocalHost()) {
                 window[cfg.localModeVar] = true;
-                let json = {};
                 let needsSync = false;
                 if (window.BooruSync) window.BooruSync.register(cfg.localFile, async () => {   // worker saved newer tags while this page was open
-                    const r = await fetch('/' + cfg.localFile + '?t=' + Date.now(), { cache: 'no-store' });
-                    if (!r.ok) return;
-                    const disk = await r.json();
-                    unpack(disk);
-                    const mem = cache(), stamp = e => Math.max(e.ts || 0, e.wikiTs || 0, e.aliasTs || 0);
+                    await ready();
                     let n = 0;
-                    Object.keys(disk).forEach(k => {
-                        const d = disk[k], m = mem[k];
-                        if (d && typeof d === 'object' && (!m || stamp(d) > stamp(m))) { mem[k] = d; if (snap) snap.set(k, d); n++; indexAdd(k); }
+                    await readCacheFile(disk => {
+                        const mem = cache();
+                        Object.keys(disk).forEach(k => {
+                            const d = disk[k], m = mem[k];
+                            if (d && typeof d === 'object' && (!m || stampOf(d) > stampOf(m))) { mem[k] = d; if (snap) snap.set(k, d); n++; indexAdd(k); }
+                        });
                     });
                     if (n) keepIndex();
                 });
                 await window.loadUnknownTags();
+                const mem = cache();
+                const saved = new Map();   // what is already saved: only what differs from it is sent later
+                // an entry learned while the file was still loading only gives way to a newer one
+                const take = (k, e) => { saved.set(k, e); const m = mem[k]; if (!m || !(stampOf(m) > stampOf(e || {}))) mem[k] = e; };
+                // Folded aliases -> one entry per alias in memory (done in the worker); "count 0, never confirmed" entries are
+                // dropped (memory only: the server does the same when it imports). Then the pending lines are applied on top.
+                // `wikiFull` used to be written inside this cache: move it to wiki_full.json so this file stays small.
                 try {
-                    const res = await fetch('/' + cfg.localFile + '?t=' + Date.now(), { cache: 'no-store' });
-                    if (res.ok) json = await res.json();
-                } catch (e) {}
-
-                // Folded aliases -> one entry per alias in memory; "count 0, never confirmed" entries are dropped
-                // (memory only: the server does the same when it imports). Then the pending lines are applied on top.
-                unpack(json);
-                for (const key of Object.keys(json)) {
-                    const e = json[key];
-                    if (e && e.count === 0 && e.aliasChecked && !e.aliasTo && !e.wikiName) delete json[key];
-                }
+                    await readCacheFile(part => {
+                        for (const key in part) {
+                            const e = part[key];
+                            if (e && e.count === 0 && e.aliasChecked && !e.aliasTo && !e.wikiName) continue;
+                            if (e && e.wikiFull && window.WikiFull) {
+                                window.WikiFull.set(cfg.id, key, e.wikiFull, e.wikiFullTs);
+                                delete e.wikiFull; delete e.wikiFullTs; touched.add(key); needsSync = true;
+                            }
+                            take(key, e);
+                        }
+                    });
+                } catch (e) { console.warn(`[${cfg.label}] Could not read ${cfg.localFile}`, e); }
                 if (window.BooruPending) {
                     (await window.BooruPending.load()).forEach(r => {
                         if (r.s !== cfg.id || !r.k) return;
-                        if (r.o === 'c' && r.e) json[r.k] = r.e; else if (r.o === 'cx') delete json[r.k];
+                        if (r.o === 'c' && r.e) take(r.k, r.e); else if (r.o === 'cx') { delete mem[r.k]; saved.delete(r.k); }
                     });
                 }
-                const saved = new Map(Object.entries(json));   // what is already saved: only what differs from it is sent later
 
                 // Dados antigos que ficaram no IndexedDB antes do modo local existir.
                 if (typeof window.getSetting === 'function') {
                     const old = await window.getSetting(cfg.settingKey, null);
                     if (old && Object.keys(old).length > 0) {
-                        json = Object.assign(old, json);
+                        Object.keys(old).forEach(k => { if (!mem[k]) mem[k] = old[k]; });
                         needsSync = true;
                         if (typeof window.saveSetting === 'function') await window.saveSetting(cfg.settingKey, {});
                     }
                 }
 
-
-                // `wikiFull` used to be written inside this cache: move it to wiki_full.json so this file stays small.
-                if (window.WikiFull) {
-                    for (const key of Object.keys(json)) {
-                        const e = json[key];
-                        if (e && e.wikiFull) {
-                            window.WikiFull.set(cfg.id, key, e.wikiFull, e.wikiFullTs);
-                            delete e.wikiFull; delete e.wikiFullTs; touched.add(key); needsSync = true;
-                        }
-                    }
-                }
-
-                window[cfg.cacheVar] = Object.assign(window[cfg.cacheVar] || {}, json);
                 snap = saved;
                 bump();
                 setTimeout(() => { try { searchIndex(); } catch (e) {} }, 1500);   // build the search index while idle, not on the first keystroke
@@ -1216,7 +1218,7 @@
             isUnknown, markUnknown, unmarkUnknown,
             getCachedTag, resolveAlias, fetchSingleTagInfo, tagExists,
             fetchCountsBatch, fetchWikiBatch, wikiRecursive, fullTextTags, extractWikiLinks, lookupSingleTag, searchTagMatches, saveWikiFull, migrateDescriptions, wikiFillList, missingInfo, crawlPage, isBusy: () => queued > 0,
-            persist, schedulePersist, flushPersist, boot
+            persist, schedulePersist, flushPersist, boot, ready
         };
         if (cfg.autoBoot !== false) window.addEventListener('DOMContentLoaded', () => boot());
         return client;

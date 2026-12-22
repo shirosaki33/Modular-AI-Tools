@@ -1785,7 +1785,11 @@
     window.runDanbooruBackgroundScan = async function () {
         if (!window.danbooruInfoEnabled) return;
         if (window._dbInfoScanRunning) return;
+        // the tag databases must be in memory first (the tags are collected after the wait, so they are of the dataset open now)
+        if (window.danbooruClient) await window.danbooruClient.ready();
+        if (window.showE621 && window.e621Client) await window.e621Client.ready();
         if (!(await anyBooruUp())) return;   // offline: no scan, no wasted work
+        if (window._dbInfoScanRunning) return;
 
         const tags = collectInfoScanTags();
         if (tags.length === 0) return;
