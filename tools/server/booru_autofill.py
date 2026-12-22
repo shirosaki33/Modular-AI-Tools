@@ -839,7 +839,8 @@ class Filler:
         self.app_read = 0.0
         self.logged = 0.0
         self.session = {s: {'filled': 0, 'added': 0} for s in SITES}
-        self.got = {s: 0 for s in SITES}               # tags downloaded since this worker started (the number of the "Downloading" line)
+        self.totals_shown = False                      # "Total Tags" is printed once, when the worker starts
+        self.progress = ''                             # last progress line (not printed again while nothing changes)
         # --- one thread per site
         self.halt = threading.Event()                  # set = every site thread must stop what it is doing
         self.cv = threading.Condition()
@@ -1287,7 +1288,6 @@ class Filler:
             if k in self.cache(sid):
                 self.session[sid]['linked'] = self.session[sid].get('linked', 0) + 1
                 self.session[sid]['added'] += 1
-                self.got[sid] += 1
                 e = self.store.wiki_get(sid, k)
                 if e and e.get('m') != 's':
                     for n in wiki_links(e.get('t')):
@@ -1447,7 +1447,6 @@ class Filler:
         if rows:
             if name == 'aliases':
                 added = self.sweep_add_aliases(sid, rows)
-                self.got[sid] += added                          # an alias is complete at once; a new tag is counted when its data is filled in
             else:
                 added = self.sweep_add_tags(sid, rows, name == 'deprecated')
                 if name == 'deprecated' and not any(r.get('is_deprecated') for r in rows):
@@ -1495,9 +1494,10 @@ class Filler:
             self.skip[s] = set((st.state.get('link_skip') or {}).get(s) or [])
             self.ended[s] = self.ended[s] and self.cursor[s] > MAX_PAGE[s]
         st.state['cursor'] = dict(self.cursor)
-        c = {s: len(st.cache[s]) for s in SITES}
-        log('Loaded: Danbooru {:,} tags, e621 {:,} tags, wiki texts {:,}/{:,}, wiki mode "{}"'.format(
-            c['danbooru'], c['e621'], len(st.wiki['danbooru']), len(st.wiki['e621']), self.wiki_mode()))
+        if not self.totals_shown:                               # real tags: at least 1 post, aliases not counted
+            self.totals_shown = True
+            t = {s: sum(1 for e in st.cache[s].values() if isinstance(e, dict) and not e.get('aliasTo') and (e.get('count') or 0) > 0) for s in SITES}
+            log('Danbooru Total Tags: {:,} / e621 Total Tags: {:,}'.format(t['danbooru'], t['e621']))
         if n:
             log('{:,} downloaded changes are waiting in the temporary files (imported on server start or from the index)'.format(n))
             self.commit()
@@ -1584,7 +1584,6 @@ class Filler:
                     self.fails[sid][k] = self.fails[sid].get(k, 0) + 1
                 else:
                     self.session[sid]['filled'] += 1
-                    self.got[sid] += 1
             did += len(batch)
         elif cfg.get('follow_wiki_links', True) and self.wiki_mode() == 'full' and (self.frontier[sid] is None or self.frontier[sid]) \
                 and self.link_step(sid, bs):
@@ -1665,9 +1664,15 @@ class Filler:
                     raise Off()
                 self.maybe_commit()
                 now = time.time()
-                if now - self.logged > 60:
+                # how many of the tags found so far are still to be downloaded (waits until both lists were built)
+                if now - self.logged > 60 and all(self.done[x] or self.queue[x] is not None for x in SITES):
                     self.logged = now
-                    log('Downloading - Danbooru: {:,} | e621: {:,}'.format(self.got['danbooru'], self.got['e621']))
+                    left = {x: len(self.queue[x] or []) + len(self.frontier[x] or []) for x in SITES}
+                    line = ('Downloading - Danbooru: {:,} | e621: {:,}'.format(left['danbooru'], left['e621'])
+                            if any(left.values()) else 'Searching for new tags...')
+                    if line != self.progress:
+                        self.progress = line
+                        log(line)
                 time.sleep(1)
         except BaseException:
             self.halt.set()
