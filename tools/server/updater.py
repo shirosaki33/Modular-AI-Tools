@@ -11,6 +11,9 @@ import io
 import os
 import re
 import shutil
+import ssl
+import subprocess
+import tempfile
 import threading
 import time
 import urllib.request
@@ -53,10 +56,46 @@ def _read(path):
         return None
 
 
-def _download():
+def _fetch(context=None):
     req = urllib.request.Request(ZIP_URL, headers={'User-Agent': 'ModularAITools-Updater', 'Cache-Control': 'no-cache'})
-    with urllib.request.urlopen(req, timeout=60) as r:
-        data = r.read(MAX_ZIP + 1)
+    with urllib.request.urlopen(req, timeout=60, context=context) as r:
+        return r.read(MAX_ZIP + 1)
+
+
+def _curl():
+    """The curl of Windows 10/11 checks certificates the way Windows does (it fetches a missing issuer by itself)."""
+    system = os.path.join(os.environ.get('SystemRoot', r'C:\Windows'), 'System32', 'curl.exe')
+    return system if os.path.isfile(system) else shutil.which('curl')
+
+
+def _fetch_curl(exe):
+    with tempfile.TemporaryDirectory() as tmp:
+        out = os.path.join(tmp, 'repo.zip')
+        r = subprocess.run([exe, '--fail', '--location', '--silent', '--show-error', '--max-time', '180',
+                            '--user-agent', 'ModularAITools-Updater', '--output', out, ZIP_URL], capture_output=True, timeout=200)
+        if r.returncode:
+            raise IOError(r.stderr.decode('utf-8', 'replace').strip() or 'curl failed ({})'.format(r.returncode))
+        with open(out, 'rb') as f:
+            return f.read(MAX_ZIP + 1)
+
+
+def _download():
+    """Python first. Some Windows installs cannot verify GitHub's certificate from Python (CERTIFICATE_VERIFY_FAILED):
+    then Windows' curl is used, or the certificate list of the "certifi" package. The certificate is always verified."""
+    try:
+        data = _fetch()
+    except OSError as e:
+        if not isinstance(getattr(e, 'reason', e), ssl.SSLCertVerificationError):
+            raise
+        exe = _curl()
+        if exe:
+            data = _fetch_curl(exe)
+        else:
+            try:
+                import certifi
+            except ImportError:
+                raise e
+            data = _fetch(ssl.create_default_context(cafile=certifi.where()))
     if len(data) > MAX_ZIP:
         raise IOError('the download is larger than expected')
     return data
