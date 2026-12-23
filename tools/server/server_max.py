@@ -415,8 +415,34 @@ def split_save_body(raw):
     return str(data.get('file', '')) or '?', json.dumps(data.get('data'), ensure_ascii=False).encode('utf-8')
 
 
+_file_locks = {}
+_file_locks_guard = threading.Lock()
+
+
+def _file_lock(target):
+    with _file_locks_guard:
+        return _file_locks.setdefault(target, threading.Lock())
+
+
+def _replace(tmp, target):
+    """os.replace, tried again for a moment: Windows refuses it while another request / program is reading the file."""
+    for left in range(9, -1, -1):
+        try:
+            return os.replace(tmp, target)
+        except PermissionError:
+            if not left:
+                raise
+            time.sleep(0.1)
+
+
 def write_cache_file(target, rel, payload, existed):
-    """tmp file -> daily copy of the old one -> atomic replace. Never raises (logs instead)."""
+    """tmp file -> daily copy of the old one -> atomic replace. Never raises (logs instead).
+    One write at a time per file: pages save the same file at the same moment and would share the tmp file."""
+    with _file_lock(target):
+        return _write_cache_file(target, rel, payload, existed)
+
+
+def _write_cache_file(target, rel, payload, existed):
     tmp = target + '.tmp'
     try:
         os.makedirs(os.path.dirname(target), exist_ok=True)
@@ -424,7 +450,7 @@ def write_cache_file(target, rel, payload, existed):
             f.write(payload)
         if existed:
             daily_backup(target)
-        os.replace(tmp, target)
+        _replace(tmp, target)
         log('OK', '{} {} successfully ({})'.format(rel.replace('\\', '/'), 'modified' if existed else 'created', human_size(len(payload))))
         return True
     except Exception as e:
@@ -673,11 +699,14 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         pass  # keep the console clean: only file operations are logged
 
     def _reply(self, code, body=b''):
-        self.send_response(code)
-        self.send_header('Content-Type', 'application/json')
-        self.send_header('Content-Length', str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.send_response(code)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        except ConnectionError:
+            pass                                   # the page was closed / reloaded before the answer: nothing failed here
 
     def _host_ok(self):
         """Blocks DNS-rebinding: the Host header must point at this machine."""
@@ -1231,6 +1260,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             if bg.get('background', True) and len(payload) >= int(bg.get('background_min_kb', 256)) * 1024:
                 WRITER.submit(target, rel, payload, existed)      # big file: answer now, write in the background
                 return self._reply(200, b'{"status": "success"}')
+            WRITER.wait(target)                                   # an older big save still waiting must not land on top of this one
             if not write_cache_file(target, rel, payload, existed):
                 raise IOError('could not write the file (see the message above)')
             self._reply(200, b'{"status": "success"}')
@@ -1354,6 +1384,10 @@ def _resolve_in_root(data, need_file):
 class Server(http.server.ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = os.name != 'nt'  # on Windows, True allows two servers on the same port
+
+    def handle_error(self, request, client_address):
+        if not isinstance(sys.exc_info()[1], ConnectionError):   # a closed tab is not an error: no traceback in the console
+            super().handle_error(request, client_address)
 
 
 def open_browser():

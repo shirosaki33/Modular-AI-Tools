@@ -383,8 +383,8 @@
     setVal('me-text-encoders', encs.join(' | '));
 
     // Model hash from raw text
-    const rawText=(typeof _lastRawTextForLoraLinks!=='undefined')?_lastRawTextForLoraLinks:'';
-    const hashm=rawText.match(/\b(?:Model hash|Checkpoint hash|model_hash)\s*[:\s]+([a-f0-9]{8,64})\b/i);
+    const rawText=String(window.currentRawText||'');
+    const hashm=rawText.match(/\b(?:Model hash|Checkpoint hash|model_hash|checkpoint_hash|modelHash)\\?"?\s*:\s*\\?"?([a-f0-9]{8,64})\b/i);
     setVal('me-model-hash', hashm?hashm[1]:'');
 
     // LoRAs

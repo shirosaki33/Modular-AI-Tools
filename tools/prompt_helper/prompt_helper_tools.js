@@ -658,8 +658,10 @@ document.getElementById('oUrl').addEventListener('change', () => {
         $('oSource').placeholder = on ? 'Type in the language selected above... (Ctrl+Enter to translate)'
                                       : 'Type your prompt... (Ctrl+Enter to enhance, in its own language)';
     }
-    $('oTranslateOn').addEventListener('change', syncTranslate);
-    syncTranslate();
+    if ($('oTranslateOn')) {   // the page may not have this checkbox: translating is then always on
+        $('oTranslateOn').addEventListener('change', syncTranslate);
+        syncTranslate();
+    }
 
     window.PromptEnhancer = {
         translateOn: () => !$('oTranslateOn') || $('oTranslateOn').checked,

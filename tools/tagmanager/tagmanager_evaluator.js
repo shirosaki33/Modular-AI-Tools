@@ -749,7 +749,6 @@
         add(all.find(c => c.bw > c.bh));
         return {
             model: B.label(),
-            subject: [],
             isBucket: B.isBucket(real.w, real.h),
             list: pick.map(c => ({ key: c.bw + 'x' + c.bh, bw: c.bw, bh: c.bh, kept: Math.round(c.kept * 100), scale: c.scale })),
             subject: subjectCrops(real, framing)

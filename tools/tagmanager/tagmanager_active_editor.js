@@ -156,8 +156,6 @@ window.renderEditor = function() {
     const esc = _aeEsc;
     const topbarSelectFormat = document.getElementById('topbar-save-format');
     const colTools = document.getElementById('col-tools');
-    const colPresets = document.getElementById('col-presets');
-    const presetsVisible = colPresets && colPresets.style.display !== 'none';
 
     if (selectedIndices.size === 0) {
         window.sortedActiveTags = [];
@@ -182,8 +180,6 @@ window.renderEditor = function() {
     const imgObj = imageFiles[Array.from(selectedIndices)[0]];
     if (typeof window.updateActiveSuggestVisibility === 'function') window.updateActiveSuggestVisibility();
     if(topbarSelectFormat) topbarSelectFormat.value = imgObj.ext || 'txt';
-    let isAnyEmpty = false;
-    selectedIndices.forEach(idx => { if (!imageFiles[idx].hasFile) isAnyEmpty = true; });
     // the .txt/.json choice for images with no caption file lives in the 🔄 button of the Active Image panel now; the hidden select only keeps the value
     if(topbarSelectFormat) topbarSelectFormat.style.display = 'none';
     if (typeof window.updateConvertFormatButton === 'function') window.updateConvertFormatButton();
@@ -270,7 +266,6 @@ window.renderEditor = function() {
             const isPinFilterMatch = (window.pinnedMasterTag === tag);
             const isButtonFilterMatch = (typeof filterMode !== 'undefined' && filterMode !== 'NONE' && typeof masterSelectedTags !== 'undefined' && masterSelectedTags.has(tag));
             const isFilterMatch = (isPinFilterMatch || isButtonFilterMatch) && window.enableFilterHighlight !== false;
-            const isAlreadyPreset = !isCustomNL && window._presetTagsSet && window._presetTagsSet.has(tag);
 
             const row = document.createElement('div');
             row.className = 'tag-row'; row.setAttribute('data-tag-name', tagLower);

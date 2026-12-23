@@ -47,9 +47,6 @@ window.renderMasterTagList = function() {
     if(!container) return;
     container.innerHTML = '';
 
-    const presetCol = document.getElementById('col-presets');
-    const presetsVisible = presetCol && presetCol.style.display !== 'none';
-
     let tagCounts = new Map();
     let nlSet = new Set();
 
@@ -184,7 +181,6 @@ window.renderMasterTagList = function() {
                     : (bestCountInfo.deprecated ? `<span style="font-size: 10px; color: #666; margin-right: 8px; user-select: none;">Deprecated</span>` : ''))
                 : '';
 
-            const isAlreadyPreset = !isCustomNL && window._presetTagsSet && window._presetTagsSet.has(tag);
             const ghostIconHtmlMaster = (window.enableGhostConvertIcon !== false && !isCustomNL) ? `<span class="tag-to-ghost" title="Convert to Ghost globally">💡</span>` : '';
 
             const dbAliasInfoHtml = aliasParts.icon;

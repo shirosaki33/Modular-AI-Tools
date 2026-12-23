@@ -1118,7 +1118,7 @@ window.saveDatasetConfig = async function(dirHandle, cfg, files) {
         const data = cfg || datasetConfig;   // cfg: config of another dataset (background task)
         await writable.write(JSON.stringify(data, null, 2));
         await writable.close();
-    } catch(e) {}
+    } catch(e) { console.warn('[Dataset config] could not be saved:', e); }
 }
 
 window.loadPendingTagsStore = async function(dirHandle) {
