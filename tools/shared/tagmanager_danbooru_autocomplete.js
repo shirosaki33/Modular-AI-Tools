@@ -204,11 +204,29 @@ window.fetchBooruSuggestions = async function (val, perSource, opts) {
         const e = site === 'danbooru' ? (window.dbGetCachedTag && window.dbGetCachedTag(key)) : (useE6 && window.e621GetCachedTag && window.e621GetCachedTag(key));
         return e && !e.aliasTo && e.count > 0 ? e : null;
     };
+    // what the typed name itself is on each site: { dep: main tag } = deprecated there, { n: posts } = a normal tag there
+    const rawOf = { danbooru: new Map(), e621: new Map() };
+    [['danbooru', dbRaw], ['e621', e6Raw]].forEach(([s, raw]) => (raw || []).forEach(t => rawOf[s].set(String(t.name || '').replace(/_/g, ' ').toLowerCase(), t)));
+    const stateOn = (site, name) => {
+        const r = rawOf[site].get(name), get = site === 'danbooru' ? window.dbGetCachedTag : (useE6 ? window.e621GetCachedTag : null), c = get && get(name);
+        const to = (r && r.isAlias && r.aliasTo) || (c && c.aliasTo);
+        if (to) return { dep: String(to).replace(/_/g, ' ') };
+        const n = (c && c.count) || (r && parseInt(r.post_count, 10)) || 0;
+        return n > 0 ? { n } : null;
+    };
     const finish = (x, key) => {
+        x.on = { danbooru: stateOn('danbooru', x.key), e621: stateOn('e621', x.key) };
+        x.depSig = ['danbooru', 'e621'].map(s => x.on[s] ? x.on[s].dep || x.on[s].n : '').join('/');
         const d = on('danbooru', key), e = on('e621', key), own = x.group;
         x.d = d ? d.count : own === 'danbooru' ? x.post_count : null;
         x.e = e ? e.count : own === 'e621' ? x.post_count : null;
-        x.noWiki = { danbooru: !!(d && d.wikiChecked && !d.hasWikiInfo), e621: !!(e && e.wikiChecked && !e.hasWikiInfo) };   // checked and empty
+        // tag whose wiki each site shows (null = the site does not have it) and whether that wiki is known to be empty
+        x.wikiTag = {}; x.noWiki = {};
+        [['danbooru', x.d, window.dbGetCachedTag], ['e621', x.e, window.e621GetCachedTag]].forEach(([s, n, get]) => {
+            const o = x.on[s], tag = o ? (o.dep || x.key).toLowerCase() : n != null ? key : null, c = tag && get && get(tag);
+            x.wikiTag[s] = tag;
+            x.noWiki[s] = !!(c && c.wikiChecked && !c.hasWikiInfo);
+        });
         x.catSite = x.d != null ? 'danbooru' : 'e621';
         x.cat = ((x.catSite === 'danbooru' ? d : e) || x).category || 0;
         x.sources = ['danbooru', 'e621'].filter(s => x[s === 'danbooru' ? 'd' : 'e'] != null);
@@ -306,22 +324,25 @@ window.enrichBooruSuggestions = function (list) {
                 const r = row(box, shown, (CAT[t.catSite] || {})[t.cat] || '#ddd', () => o.pick(shown, t));
                 if (t.isAlias) r.firstChild.appendChild(keep ? span('ac-to', ` → ${t.main}`) : span('ac-from', ` ← ${t.name}`));
                 r.title = t.isAlias ? `${t.name} → ${t.main}` : shown;
-                if (t.isAlias) {                                         // the typed name was replaced: "deprecated" instead of the counters
-                    const d = span('db-dep-badge', 'deprecated');
-                    d.title = `"${t.name}" is deprecated: it was replaced by "${t.main}". Click to see its info.`;
-                    d.style.cursor = 'pointer';
-                    d.addEventListener('click', e => { e.stopPropagation(); o.wiki(t.aliasSource || t.catSite, t.main, t.name); });
-                    r.appendChild(d);
-                    return;
-                }
-                [['danbooru', t.d], ['e621', t.e]].forEach(([site, count]) => {
+                // each site says what the name is there: "deprecated" (replaced by another tag) or its counter
+                [['danbooru', t.d], ['e621', t.e]].forEach(([site, mainCount]) => {
+                    const own = t.on && t.on[site], tag = t.isAlias ? t.name : t.main;
+                    if (own && own.dep) {
+                        const d = span('db-dep-badge', `${BADGE[site].t} deprecated`);
+                        d.title = `"${t.name}" is deprecated on ${BADGE[site].n}: it was replaced by "${own.dep}". Click to see its info.`;
+                        d.style.cssText = `cursor:pointer; text-transform:none; border-color:${BADGE[site].c};`;
+                        d.addEventListener('click', e => { e.stopPropagation(); o.wiki(site, own.dep, t.name, t); });
+                        r.appendChild(d);
+                        return;
+                    }
+                    const count = t.isAlias ? (own ? own.n : null) : mainCount;
                     if (count == null) return;
                     const a = document.createElement('a'), b = BADGE[site];
-                    a.className = 'ac-n'; a.style.background = b.c; a.href = url(site, t.main); a.target = '_blank'; a.rel = 'noopener noreferrer';
+                    a.className = 'ac-n'; a.style.background = b.c; a.href = url(site, tag); a.target = '_blank'; a.rel = 'noopener noreferrer';
                     a.textContent = `${b.t} ${fmt(count)}`;
-                    a.title = `${b.n}: ${Number(count).toLocaleString()} posts — ${t.noWiki[site] ? 'the wiki of this tag is empty' : 'click to see its info'} (Ctrl+click: open the site)`;
+                    a.title = `${b.n}: ${Number(count).toLocaleString()} posts${t.isAlias ? ` of "${t.name}", still in use there` : ''} — ${t.noWiki[site] ? 'the wiki of this tag is empty' : 'click to see its info'} (Ctrl+click: open the site)`;
                     if (t.noWiki[site]) a.style.opacity = '0.4';
-                    a.addEventListener('click', e => { e.stopPropagation(); if (!e.ctrlKey && !e.metaKey && !e.shiftKey) { e.preventDefault(); o.wiki(site, t.main); } });
+                    a.addEventListener('click', e => { e.stopPropagation(); if (!e.ctrlKey && !e.metaKey && !e.shiftKey) { e.preventDefault(); o.wiki(site, tag, null, t); } });
                     r.appendChild(a);
                 });
             });
@@ -367,9 +388,17 @@ function setupDanbooruAutocomplete(inputId, direction = 'up') {
 
     window.BooruSuggest.keys(wrapper, suggBox);
     const pick = (text) => { input.value = text; suggBox.style.display = 'none'; input.focus(); };
-    const openWiki = (site, tag, alias) => {
-        const fn = site === 'danbooru' ? window.openDanbooruTagInfoPopout : window.openE621TagInfoPopout;
-        if (typeof fn === 'function') fn(tag.toLowerCase(), alias || null);
+    const openWiki = (site, tag, alias, row) => {
+        // both sites side by side when both have a wiki; only one of them has it (the other is gray or does not have the tag) = that one alone
+        const has = row && window.showE621 ? ['danbooru', 'e621'].filter(s => row.wikiTag[s] && !row.noWiki[s]) : [site];
+        if (has.length < 2) {
+            if (has.length) site = has[0];
+            if (row && row.wikiTag[site]) { tag = row.wikiTag[site]; alias = row.on[site] && row.on[site].dep ? row.name : null; }
+            const one = site === 'danbooru' ? window.openDanbooruTagInfoPopout : window.openE621TagInfoPopout;
+            if (typeof one === 'function') one(tag.toLowerCase(), alias);
+            return;
+        }
+        window.openBothTagInfoPopout(alias || tag, alias ? tag : null);
     };
     // Tags already used in the dataset (📦 mode, or when no site found anything): gray = not on Danbooru / e621
     function renderUsedOnlySuggestions(query) {
@@ -383,7 +412,7 @@ function setupDanbooruAutocomplete(inputId, direction = 'up') {
         window.BooruSuggest.rows(suggBox, list, { pick, tail, wiki: openWiki,
             keep: t => (t.aliasSource === 'e621' ? window.e621AliasClickBehavior : window.aliasClickBehavior) === 'keep' });
     }
-    const listSig = (list) => list.map(t => t.key + ':' + t.main + ':' + t.d + ':' + t.e).join('|');
+    const listSig = (list) => list.map(t => t.key + ':' + t.main + ':' + t.d + ':' + t.e + ':' + t.depSig).join('|');
 
     let timeout = null;
     let token = 0;

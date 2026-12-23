@@ -443,7 +443,7 @@ tagInput.addEventListener('input', () => {
     const q = raw.replace(/\s+/g, '_');
     const myToken = ++suggToken;
     if (phUpdateOn() && typeof window.fetchBooruSuggestions === 'function') {   // “Update localhost file” off = the old search that never writes to the cache files
-        const sig = l => l.map(t => [t.key, t.main, t.d, t.e].join('|')).join(',');
+        const sig = l => l.map(t => [t.key, t.main, t.d, t.e, t.depSig].join('|')).join(',');
         const draw = l => window.BooruSuggest.rows(suggBox, l, { wiki: (site, tag, alias) => { suggBox.style.display = 'none'; performSearch(alias || tag); }, pick: tag => { tagInput.value = tag; suggBox.style.display = 'none'; performSearch(tag); } });
         let shown = null;
         window.fetchBooruSuggestions(q, undefined, { localOnly: true }).then(local => {

@@ -1242,6 +1242,7 @@
         const col = (site, color, title, linkLabel, linkColor, linkBorder) => `
             <div class="dbb-col" data-site="${site}">
                 <div style="color:${color}; font-weight:bold; font-size:13px; margin-bottom:6px;">${title}</div>
+                <div id="dbb_${site}_note" style="display:none; font-size:12px; color:#bbb; margin-bottom:6px;"></div>
                 <div><span class="dbp-tag-cat" id="dbb_${site}_cat"></span></div>
                 <div class="dbp-desc" id="dbb_${site}_desc"></div>
                 <div style="display:flex; gap:8px; align-items:center; margin-top:10px;">
@@ -1267,24 +1268,46 @@
         ['danbooru', 'e621'].forEach(k => { document.getElementById('dbb_' + k + '_tr').onclick = () => translateDescNode(document.getElementById('dbb_' + k + '_desc')); });
     }
 
-    async function dbbLoadSite(site, tagLower) {
+    /* main = the tag that replaced tagLower (deprecated on one of the sites): shown when tagLower does not exist on this one. */
+    async function dbbLoadSite(site, tagLower, main) {
         const e6 = site === 'e621';
         const catEl = document.getElementById('dbb_' + site + '_cat');
         const descEl = document.getElementById('dbb_' + site + '_desc');
         const linkEl = document.getElementById('dbb_' + site + '_link');
-        const host = e6 ? e621HostForLinks() : 'danbooru.donmai.us';
-        const slug = encodeURIComponent(tagLower.replace(/ /g, '_'));
+        const noteEl = document.getElementById('dbb_' + site + '_note');
+        const host = e6 ? e621HostForLinks() : 'danbooru.donmai.us', siteName = e6 ? 'e621' : 'Danbooru';
+        const token = descEl._token = {};                       // another tag opened meanwhile: this answer is dropped
+        noteEl.style.display = 'none';
         descEl.innerHTML = 'Loading full wiki description...';
         descEl.dataset.original = '';
         descEl.dataset.host = host;
         catEl.innerHTML = '';
-        linkEl.href = `https://${host}/wiki_pages/${slug}`;
+        const setLink = () => { linkEl.href = `https://${host}/wiki_pages/${encodeURIComponent(tagLower.replace(/ /g, '_'))}`; };
+        setLink();
 
-        const getC = e6 ? window.e621GetCachedTag : window.dbGetCachedTag;
-        let info = typeof getC === 'function' ? getC(tagLower) : null;
-        if (!info || info.count === undefined) {
-            const look = e6 ? window.e621LookupSingleTag : window.dbLookupSingleTag;
-            if (look) { try { info = await look(tagLower); } catch (e) {} }
+        const client = e6 ? window.e621Client : window.danbooruClient;
+        const infoOf = async (name) => {
+            const getC = e6 ? window.e621GetCachedTag : window.dbGetCachedTag, look = e6 ? window.e621LookupSingleTag : window.dbLookupSingleTag;
+            if (client && client.need) { try { await client.need([name]); } catch (e) {} }
+            let i = typeof getC === 'function' ? getC(name) : null;
+            if ((!i || i.count === undefined) && look) { try { i = await look(name); } catch (e) {} }
+            return i;
+        };
+        let info = await infoOf(tagLower);
+        if (descEl._token !== token) return;
+        const asked = tagLower, dep = !!(info && info.aliasTo), missing = !dep && !!main && !(info && info.count > 0);
+        if (dep || missing) {
+            tagLower = String(dep ? info.aliasTo : main).replace(/_/g, ' ').toLowerCase();
+            setLink();
+            info = await infoOf(tagLower);
+            if (descEl._token !== token) return;
+            noteEl.innerHTML = dep
+                ? `<b style="color:#ffcc66;">${DBP_ESC(asked)}</b> <span class="db-dep-badge" style="text-transform:none;">deprecated on ${siteName}</span> → <b style="color:#00ff99;">${DBP_ESC(tagLower)}</b>`
+                : `<b style="color:#ffcc66;">${DBP_ESC(asked)}</b> was not found on ${siteName}. Showing <b style="color:#00ff99;">${DBP_ESC(tagLower)}</b>`;
+            noteEl.style.display = 'block';
+        } else if (main && info) {
+            noteEl.innerHTML = `<b style="color:#00ff99;">${DBP_ESC(asked)}</b> is a normal tag on ${siteName}`;
+            noteEl.style.display = 'block';
         }
         if (info) {
             const colors = e6 ? window.E621_CAT_COLORS : DB_CAT_COLORS;
@@ -1296,6 +1319,7 @@
         }
 
         const fromFile = await dbpFullFromFile(site, tagLower);
+        if (descEl._token !== token) return;
         if (dbpUseFile(fromFile)) {
             descEl.dataset.original = fromFile.text;
             descEl.innerHTML = dbpOfflineBadge(fromFile.ts, fromFile.full) + window.formatDanbooruDText(fromFile.text, descEl.dataset.host);
@@ -1322,13 +1346,13 @@
         }
     }
 
-    window.openBothTagInfoPopout = function (tagLower) {
+    window.openBothTagInfoPopout = function (tagLower, main) {
         buildBothInfoModal();
         const t = String(tagLower || '').toLowerCase();
         document.getElementById('dbbTitle').textContent = '⁉️ ' + t.replace(/_/g, ' ') + ' — Danbooru + e621';
         window.openModal('modal-both-tag-info');
-        dbbLoadSite('danbooru', t);
-        dbbLoadSite('e621', t);
+        dbbLoadSite('danbooru', t, main);
+        dbbLoadSite('e621', t, main);
     };
 
     /* ---------- SCAN DO DATASET (contagem em lote + wiki tag-a-tag) ---------- */
