@@ -102,6 +102,8 @@ function getUsedTagSuggestions(query) {
    SUGESTÕES DIVIDIDAS: N Danbooru + N e621 (window.fetchBooruSuggestions)
    (N de cada site vem do Tag Interrogator > Settings; padrão 5 / 5)
    ---------------------------------------------------------------------
+   - One row per tag, same list as the ComfyUI node (ComfyUI-Shiro-autocomplete): an alias is shown in the row of its main tag
+     ("main ← alias"), and each site that has the tag gives its own counter (d / e). Names that START with the text come first.
    - Danbooru SEMPRE primeiro (mesmo com menos posts que as do e621).
    - O bloco e621 só mostra tags que NÃO estão no bloco Danbooru; uma tag
      do e621 que também existe no Danbooru fica azul (Danbooru manda).
@@ -152,7 +154,7 @@ function _acNormalize(t, source, dbMainKeys) {
     const useAlias = !!t.isAlias && !!t.aliasTo && (source !== 'e621' || !window.allowE621Alias || window.allowE621Alias(dbMain));
     return {
         name, key,
-        post_count: parseInt(t.post_count) || 0,
+        post_count: parseInt(t.post_count) || 0, category: t.category || 0,
         isAlias: useAlias,
         aliasTo: useAlias ? String(t.aliasTo).replace(/_/g, ' ') : null,
         aliasSource: useAlias ? source : null,
@@ -172,8 +174,9 @@ window.fetchBooruSuggestions = async function (val, perSource, opts) {
     const total = useE6 ? dbPer + e6Per : Math.max(dbPer, 1);
     if (!useE6 && dbPer === 0) return [];
     // Pede um pouco mais de cada: tags repetidas entre os sites são descartadas do bloco e621.
-    const askDb = (opts) => (typeof window.dbSearchTagMatches === 'function' && dbPer > 0) ? window.dbSearchTagMatches(val, useE6 ? dbPer + 4 : total + 2, opts).catch(() => []) : Promise.resolve([]);
-    const askE6 = (opts) => useE6 ? window.e621SearchTagMatches(val, e6Per + 4, opts).catch(() => []) : Promise.resolve([]);
+    const askDb = (opts) => (typeof window.dbSearchTagMatches === 'function' && dbPer > 0) ? window.dbSearchTagMatches(val, total * 2, opts).catch(() => []) : Promise.resolve([]);
+    const askE6 = (opts) => useE6 ? window.e621SearchTagMatches(val, total * 2, opts).catch(() => []) : Promise.resolve([]);
+    opts = Object.assign({}, opts, { ranked: true });
     // opts.localOnly = só o cache (arquivos), sem rede; senão a busca completa (cache + sites).
     const [dbRaw, e6Raw] = await Promise.all([askDb(opts), askE6(opts)]);
 
@@ -181,29 +184,37 @@ window.fetchBooruSuggestions = async function (val, perSource, opts) {
     const names = (dbRaw || []).concat(e6Raw || []).map(t => String(t.name || '').replace(/_/g, ' ').toLowerCase());
     await Promise.all([window.danbooruClient, useE6 && window.e621Client].map(c => c && c.need ? c.need(names) : null));
 
-    const dbList = [];
+    const q = String(val).toLowerCase().replace(/_/g, ' ');
+    // 0 = the name (or an alias) starts with the text, 1 = a word of it does, 2 = the text is inside; each group: most posts first
+    const tierOf = x => x.key.startsWith(q) ? 0 : x.key.includes(' ' + q) ? 1 : 2;
+    const order = (a, b) => a.tier - b.tier || b.post_count - a.post_count || a.isAlias - b.isAlias;
     const dbKeys = new Set();
-    (dbRaw || []).forEach(t => {
-        const x = _acNormalize(t, 'danbooru', dbKeys);
-        if (!_acValid(x) || dbKeys.has(x.key)) return;
-        dbKeys.add(x.key); dbList.push(x);
-    });
-    dbList.sort((a, b) => b.post_count - a.post_count);
-
-    const e6List = [];
-    const e6Keys = new Set();
-    (e6Raw || []).forEach(t => {
-        const x = _acNormalize(t, 'e621', dbKeys);
-        if (!_acValid(x) || e6Keys.has(x.key)) return;
-        e6Keys.add(x.key);
-        const dbTwin = dbList.find(d => d.key === x.key);
-        if (dbTwin) { if (!dbTwin.sources.includes('e621')) dbTwin.sources.push('e621'); return; }
-        // Existe no Danbooru (cache confirmado) mas não veio na busca: continua no bloco e621, cor azul.
-        if (typeof window.getTagSource === 'function' && window.getTagSource(x.key) === 'danbooru') x.sources.unshift('danbooru');
-        e6List.push(x);
-    });
-    e6List.sort((a, b) => b.post_count - a.post_count);
-
+    const listOf = (raw, source) => {
+        const rows = new Map();
+        (raw || []).map(t => _acNormalize(t, source, dbKeys)).filter(_acValid).map(x => Object.assign(x, { tier: tierOf(x), main: x.isAlias ? x.aliasTo : x.name }))
+            .sort(order).forEach(x => { const k = x.main.toLowerCase(); if (!rows.has(k)) rows.set(k, x); });      // the main tag and its aliases = one row
+        return rows;
+    };
+    (dbRaw || []).forEach(t => { if (!t.isAlias) dbKeys.add(String(t.name || '').replace(/_/g, ' ').toLowerCase()); });
+    const dbRows = listOf(dbRaw, 'danbooru'), e6Rows = listOf(e6Raw, 'e621');
+    const mains = [...new Set([...dbRows.keys(), ...e6Rows.keys()])];
+    await Promise.all([window.danbooruClient, useE6 && window.e621Client].map(c => c && c.need ? c.need(mains) : null));
+    // counter and category of the tag on one site; null when that site does not have it
+    const on = (site, key) => {
+        const e = site === 'danbooru' ? (window.dbGetCachedTag && window.dbGetCachedTag(key)) : (useE6 && window.e621GetCachedTag && window.e621GetCachedTag(key));
+        return e && !e.aliasTo && e.count > 0 ? e : null;
+    };
+    const finish = (x, key) => {
+        const d = on('danbooru', key), e = on('e621', key), own = x.group;
+        x.d = d ? d.count : own === 'danbooru' ? x.post_count : null;
+        x.e = e ? e.count : own === 'e621' ? x.post_count : null;
+        x.noWiki = { danbooru: !!(d && d.wikiChecked && !d.hasWikiInfo), e621: !!(e && e.wikiChecked && !e.hasWikiInfo) };   // checked and empty
+        x.catSite = x.d != null ? 'danbooru' : 'e621';
+        x.cat = ((x.catSite === 'danbooru' ? d : e) || x).category || 0;
+        x.sources = ['danbooru', 'e621'].filter(s => x[s === 'danbooru' ? 'd' : 'e'] != null);
+        return x;
+    };
+    const dbList = [...dbRows].map(([k, x]) => finish(x, k)), e6List = [...e6Rows].filter(([k]) => !dbRows.has(k)).map(([k, x]) => finish(x, k));
     if (!useE6) return dbList.slice(0, total);
 
     let dbTake = Math.min(dbPer, dbList.length);
@@ -211,7 +222,7 @@ window.fetchBooruSuggestions = async function (val, perSource, opts) {
     // Backfill: o site que tem mais completa o que faltou no outro (só se ele não estiver em 0).
     if (dbTake < dbPer && e6Per > 0) e6Take = Math.min(e6List.length, total - dbTake);
     if (e6Take < e6Per && dbPer > 0) dbTake = Math.min(dbList.length, total - e6Take);
-    return dbList.slice(0, dbTake).concat(e6List.slice(0, e6Take));
+    return dbList.slice(0, dbTake).concat(e6List.slice(0, e6Take)).sort((a, b) => (a.d == null) - (b.d == null));   // Danbooru rows first
 };
 
 /* =========================================================================
@@ -251,27 +262,96 @@ window.enrichBooruSuggestions = function (list) {
     });
 };
 
-/* Cor da linha: azul se existe no Danbooru, rosa se só no e621. */
-window.suggestionColor = function (t) {
-    return _acColor(t.sources && t.sources.includes('danbooru') ? 'danbooru' : 'e621');
-};
-
-/* Divisória fina entre o bloco Danbooru e o bloco e621. */
-window.makeSuggestionDivider = function (label) {
-    const d = document.createElement('div');
-    d.className = 'db-sugg-divider';
-    d.textContent = label;
-    return d;
-};
-
-(function injectAcStyle() {
-    if (document.getElementById('ac-split-style')) return;
+/* =========================================================================
+   LIST (window.BooruSuggest) — same look as the ComfyUI node, used by the Tag Manager inputs, the Tag Interrogator and Prompt Helper
+     rows(box, list, { pick(text, row), wiki(site, tag, alias?), keep(row)?, tail? })   draws the list
+     keys(area, box)   ↑ ↓ move · Tab / Enter use the highlighted one · Esc closes. Nothing is highlighted until ↑ ↓ is used, so
+                       Enter keeps doing what the input always did with the typed text (Tab uses the first one).
+========================================================================= */
+(function () {
+    const CAT = { danbooru: { 0: '#4ea1ff', 1: '#ff5a5a', 3: '#d36bff', 4: '#3ddc6b', 5: '#ffa83d' },
+                  e621: { 0: '#4ea1ff', 1: '#ff5a5a', 3: '#d36bff', 4: '#3ddc6b', 5: '#ffa83d', 6: '#aaaaaa', 7: '#ffa83d', 8: '#88ffdd' } };
+    const BADGE = { danbooru: { t: 'D', c: '#3a7bd5', n: 'Danbooru' }, e621: { t: 'e621', c: '#e75fa8', n: 'e621' } };
     const st = document.createElement('style');
-    st.id = 'ac-split-style';
-    st.textContent = `.db-sugg-divider{font-size:9px;font-weight:bold;letter-spacing:.6px;text-transform:uppercase;color:#666;padding:3px 8px 2px;border-top:1px solid #2a2a2a;pointer-events:none;user-select:none;}
-.db-sugg-divider:first-child{border-top:none;}
-.db-sugg-item.ac-unknown{opacity:.75;}`;
+    st.textContent = `.db-autocomplete.ac-list{background:#1b1b1f;border:1px solid #444;border-radius:6px;box-shadow:0 6px 18px rgba(0,0,0,.5);max-height:320px;min-width:max(100%,260px);max-width:460px;width:max-content;font:13px/1.3 system-ui,sans-serif;text-align:left;}
+.ac-list .ac-row{display:flex;gap:8px;align-items:baseline;padding:4px 8px;cursor:pointer;white-space:nowrap;}
+.ac-list .ac-row.sel{background:#33415c;}
+.ac-list .ac-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;}
+.ac-list .ac-from{color:#999;font-size:11px;}
+.ac-list .ac-to{color:#e6c200;font-size:11px;}
+.ac-list .ac-n{color:#fff;border-radius:3px;padding:0 5px;font-size:10.5px;text-decoration:none;white-space:nowrap;}
+.ac-list a.ac-n:hover{filter:brightness(1.2);}`;
     (document.head || document.documentElement).appendChild(st);
+    const fmt = n => n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e3 ? Math.round(n / 1e3) + 'k' : String(n);
+    const url = (site, tag) => {
+        const t = encodeURIComponent(tag.trim().replace(/ /g, '_'));
+        return site === 'danbooru' ? `https://danbooru.donmai.us/wiki_pages/${t}` : `https://${window.showE621Sfw ? 'e926.net' : 'e621.net'}/wiki_pages/show_or_new?title=${t}`;
+    };
+    const span = (cls, text) => { const s = document.createElement('span'); s.className = cls; s.textContent = text; return s; };
+    const select = (box, row) => { box.querySelectorAll('.ac-row.sel').forEach(r => r.classList.remove('sel')); if (row) row.classList.add('sel'); };
+    function row(box, name, color, pick) {
+        const r = document.createElement('div'); r.className = 'ac-row';
+        const n = span('ac-name', name); n.style.color = color; r.appendChild(n);
+        r.addEventListener('mousemove', () => { if (!r.classList.contains('sel')) select(box, r); });
+        r.onclick = pick;
+        box.appendChild(r);
+        return r;
+    }
+    window.BooruSuggest = {
+        rows(box, list, o) {
+            box.classList.add('ac-list'); box.innerHTML = ''; box.scrollTop = 0;
+            list.forEach(t => {
+                const keep = t.isAlias && o.keep && o.keep(t);           // "click on an alias keeps the alias" (Tag Interrogator option)
+                const shown = keep ? t.name : t.main;
+                const r = row(box, shown, (CAT[t.catSite] || {})[t.cat] || '#ddd', () => o.pick(shown, t));
+                if (t.isAlias) r.firstChild.appendChild(keep ? span('ac-to', ` → ${t.main}`) : span('ac-from', ` ← ${t.name}`));
+                r.title = t.isAlias ? `${t.name} → ${t.main}` : shown;
+                if (t.isAlias) {                                         // the typed name was replaced: "deprecated" instead of the counters
+                    const d = span('db-dep-badge', 'deprecated');
+                    d.title = `"${t.name}" is deprecated: it was replaced by "${t.main}". Click to see its info.`;
+                    d.style.cursor = 'pointer';
+                    d.addEventListener('click', e => { e.stopPropagation(); o.wiki(t.aliasSource || t.catSite, t.main, t.name); });
+                    r.appendChild(d);
+                    return;
+                }
+                [['danbooru', t.d], ['e621', t.e]].forEach(([site, count]) => {
+                    if (count == null) return;
+                    const a = document.createElement('a'), b = BADGE[site];
+                    a.className = 'ac-n'; a.style.background = b.c; a.href = url(site, t.main); a.target = '_blank'; a.rel = 'noopener noreferrer';
+                    a.textContent = `${b.t} ${fmt(count)}`;
+                    a.title = `${b.n}: ${Number(count).toLocaleString()} posts — ${t.noWiki[site] ? 'the wiki of this tag is empty' : 'click to see its info'} (Ctrl+click: open the site)`;
+                    if (t.noWiki[site]) a.style.opacity = '0.4';
+                    a.addEventListener('click', e => { e.stopPropagation(); if (!e.ctrlKey && !e.metaKey && !e.shiftKey) { e.preventDefault(); o.wiki(site, t.main); } });
+                    r.appendChild(a);
+                });
+            });
+            // tags of the dataset that no site has: gray, always last
+            (o.tail || []).forEach(([tag, count]) => {
+                const r = row(box, tag, o.tailColor ? o.tailColor(tag) : '#8a8a8a', () => o.pick(tag, null));
+                const n = span('ac-n', `${count}×`); n.style.background = '#444'; n.title = 'Images in this dataset using this tag'; r.appendChild(n);
+            });
+            box.style.display = box.children.length ? 'block' : 'none';
+            // a list wider than the space on its right moves to the left instead of being cut by the panel
+            box.style.left = '';
+            let p = box.parentElement;
+            while (p && p !== document.body && getComputedStyle(p).overflowX === 'visible') p = p.parentElement;
+            const over = box.getBoundingClientRect().right - Math.min(p ? p.getBoundingClientRect().right : innerWidth, innerWidth) + 6;
+            if (over > 0) box.style.left = (box.offsetLeft - over) + 'px';
+        },
+        keys(area, box) {
+            area.addEventListener('keydown', e => {
+                if (box.style.display === 'none' || !box.children.length || e.isComposing) return;
+                const all = [...box.querySelectorAll('.ac-row')], at = all.findIndex(r => r.classList.contains('sel') && r.dataset.key);
+                const stop = () => { e.preventDefault(); e.stopPropagation(); };
+                if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                    const to = all[e.key === 'ArrowDown' ? (at + 1) % all.length : (at <= 0 ? all.length : at) - 1];
+                    all.forEach(r => delete r.dataset.key); to.dataset.key = '1'; select(box, to); to.scrollIntoView({ block: 'nearest' }); stop();
+                } else if (e.key === 'Enter' && at >= 0 && !e.ctrlKey && !e.metaKey) { all[at].click(); stop(); }
+                else if (e.key === 'Tab' && !e.shiftKey) { all[Math.max(at, 0)].click(); stop(); }
+                else if (e.key === 'Escape') { box.style.display = 'none'; stop(); }
+            }, true);
+        }
+    };
 })();
 
 function setupDanbooruAutocomplete(inputId, direction = 'up') {
@@ -285,118 +365,25 @@ function setupDanbooruAutocomplete(inputId, direction = 'up') {
     suggBox.className = direction === 'down' ? 'db-autocomplete direction-down' : 'db-autocomplete';
     suggBox.style.display = 'none'; wrapper.appendChild(suggBox);
 
-    /* Tags já usadas no dataset. notFoundHeader = true quando é o fallback
-       (nenhum site achou nada): aí as desconhecidas aparecem em cinza. */
-    function renderUsedOnlySuggestions(query, notFoundHeader = false) {
-        const matches = getUsedTagSuggestions(query);
-        suggBox.innerHTML = '';
-        if (matches.length === 0) { suggBox.style.display = 'none'; return; }
-        if (notFoundHeader) suggBox.appendChild(window.makeSuggestionDivider('Not found on Danbooru / e621 — dataset tags'));
-        matches.forEach(([tag, count]) => {
-            const div = document.createElement('div'); div.className = 'db-sugg-item';
-            const source = window.getTagSource(tag);
-            if (source === 'unknown') div.classList.add('ac-unknown');
-            const color = _acColor(source);
-            div.innerHTML = `<span style="color:${color}; font-weight:bold;">${esc(tag)}</span><span style="color:#666;" title="Images in this dataset using this tag">${count}×</span>`;
-            div.onclick = () => { input.value = tag; suggBox.style.display = 'none'; input.focus(); };
-            suggBox.appendChild(div);
-        });
-        suggBox.style.display = 'block';
+    window.BooruSuggest.keys(wrapper, suggBox);
+    const pick = (text) => { input.value = text; suggBox.style.display = 'none'; input.focus(); };
+    const openWiki = (site, tag, alias) => {
+        const fn = site === 'danbooru' ? window.openDanbooruTagInfoPopout : window.openE621TagInfoPopout;
+        if (typeof fn === 'function') fn(tag.toLowerCase(), alias || null);
+    };
+    // Tags already used in the dataset (📦 mode, or when no site found anything): gray = not on Danbooru / e621
+    function renderUsedOnlySuggestions(query) {
+        window.BooruSuggest.rows(suggBox, [], { pick, tail: getUsedTagSuggestions(query), tailColor: tag => _acColor(window.getTagSource(tag)) });
     }
-
-    /* ❓ Danbooru / ❔ e621 / ⁉️ both: the same wiki icon the tag lists have, one per suggestion. Tags whose wiki is known to be
-       empty get the icon dimmed (the popout then says "Wiki of this tag is empty"); wiki not checked yet counts as "may have one". */
-    function wikiIconFor(t) {
-        const name = String((t.isAlias && t.aliasTo) ? t.aliasTo : t.name).replace(/_/g, ' ').toLowerCase();
-        const sites = [];
-        if (window.danbooruInfoShowIcons !== false && t.sources.includes('danbooru') && !(t.isAlias && t.aliasSource === 'danbooru')) sites.push('danbooru');   // a Danbooru alias already has its own ❓
-        if (window.showE621 && t.sources.includes('e621')) sites.push('e621');
-        if (!sites.length) return null;
-        const state = (s) => {
-            const c = s === 'danbooru' ? (window.dbGetCachedTag && window.dbGetCachedTag(name)) : (window.e621GetCachedTag && window.e621GetCachedTag(name));
-            return (c && c.wikiChecked && !c.hasWikiInfo) ? 'empty' : 'yes';
-        };
-        const withWiki = sites.filter(s => state(s) === 'yes');
-        const empty = !withWiki.length;
-        const use = empty ? sites : withWiki;
-        const icon = document.createElement('span');
-        icon.dataset.wikiIcon = '1';
-        if (use.length > 1) {
-            icon.className = 'tag-both-info'; icon.textContent = '⁉️';
-            icon.title = empty ? 'The wiki of this tag is empty on Danbooru and e621' : 'Info found on Danbooru AND e621 — click to see both side by side';
-            icon.onclick = (e) => { e.stopPropagation(); if (window.openBothTagInfoPopout) window.openBothTagInfoPopout(name); else if (window.openTagInterrogatorFor) window.openTagInterrogatorFor(name); };
-        } else if (use[0] === 'danbooru') {
-            icon.className = 'tag-db-info'; icon.textContent = '❓';
-            icon.title = empty ? 'The wiki of this tag is empty on Danbooru' : 'View Danbooru info for this tag';
-            icon.onclick = (e) => { e.stopPropagation(); if (window.openDanbooruTagInfoPopout) window.openDanbooruTagInfoPopout(name); };
-        } else {
-            icon.className = 'tag-e621-info'; icon.textContent = '❔';
-            icon.title = empty ? 'The wiki of this tag is empty on e621' : 'View e621 info for this tag';
-            icon.onclick = (e) => { e.stopPropagation(); if (window.openE621TagInfoPopout) window.openE621TagInfoPopout(name); };
-        }
-        if (empty) icon.style.opacity = '0.4';
-        return icon;
-    }
-
-    function renderBooruItem(t) {
-        const div = document.createElement('div'); div.className = 'db-sugg-item';
-        const color = window.suggestionColor(t);
-        const displayName = t.name;
-        const aliasToSpaced = t.isAlias && t.aliasTo ? t.aliasTo : '';
-
-        // Seta ➜ do alias sempre dourada (classe .db-alias-arrow) = "tem substituição para a tag principal".
-        const arrowHtml = t.isAlias ? ` <span class="db-alias-arrow">➜ ${esc(aliasToSpaced)}</span>` : '';
-        const infoHtml = (t.isAlias && t.aliasSource === 'danbooru') ? `<span class="tag-alias-info-icon" title="View info about the original tag">❓</span>` : '';
-        const countHtml = (t.isAlias && t.isDeprecated) ? '<span class="db-dep-badge" title="Deprecated tag: it was merged into / replaced by the tag after the ➜ arrow.">deprecated</span>' : (t.post_count > 0 ? Number(t.post_count).toLocaleString() : 'Alias');   // alias: "deprecated" instead of the counter
-        const bothTitle = t.sources.length > 1 ? ' title="Found on Danbooru and e621"' : '';
-
-        div.innerHTML = `<span style="color:${color}; font-weight:bold;"${bothTitle}>${esc(displayName)}${arrowHtml}</span>
-            <div style="display:flex; align-items:center; gap:5px;">${infoHtml}<span style="color:#666;">${countHtml}</span></div>`;
-
-        const keepAlias = (t.aliasSource === 'e621' ? window.e621AliasClickBehavior : window.aliasClickBehavior) === 'keep';
-        div.onclick = () => {
-            input.value = (t.isAlias && aliasToSpaced && !keepAlias) ? aliasToSpaced : displayName;
-            suggBox.style.display = 'none'; input.focus();
-        };
-        const wikiIcon = wikiIconFor(t);
-        if (wikiIcon) { const right = div.querySelector('div'); right.insertBefore(wikiIcon, right.firstChild); }
-        const infoIcon = div.querySelector('.tag-alias-info-icon');
-        if (infoIcon) infoIcon.onclick = (ev) => {
-            ev.stopPropagation();
-            if (typeof window.openDanbooruTagInfoPopout === 'function') window.openDanbooruTagInfoPopout(aliasToSpaced, displayName);
-        };
-        return div;
-    }
-
-    /* Desenha a lista de sugestões (Danbooru, e621 e, por último, 1 desconhecida do dataset). */
     function renderBooruList(list, rawVal) {
-        suggBox.innerHTML = '';
-        // Última linha: até 1 tag do dataset que não existe em nenhum dos dois sites (cinza).
-        const shown = new Set(list.map(t => t.key));
-        const unknownTail = getUsedTagSuggestions(rawVal)
+        const shown = new Set(list.flatMap(t => [t.key, t.main.toLowerCase()]));
+        const tail = getUsedTagSuggestions(rawVal)
             .filter(([tag]) => !shown.has(tag.toLowerCase().replace(/_/g, ' ')) && window.getTagSource(tag) === 'unknown')
             .slice(0, window.AUTOCOMPLETE_UNKNOWN_MAX || 1);
-        const hasBoth = list.some(t => t.group === 'danbooru') && list.some(t => t.group === 'e621');
-        let lastGroup = null;
-        list.forEach(t => {
-            if (hasBoth && t.group !== lastGroup) {
-                suggBox.appendChild(window.makeSuggestionDivider(t.group === 'danbooru' ? 'Danbooru' : 'e621'));
-                lastGroup = t.group;
-            }
-            suggBox.appendChild(renderBooruItem(t));
-        });
-        if (unknownTail.length) {
-            suggBox.appendChild(window.makeSuggestionDivider('Unknown — dataset'));
-            unknownTail.forEach(([tag, count]) => {
-                const div = document.createElement('div'); div.className = 'db-sugg-item ac-unknown';
-                div.innerHTML = `<span style="color:${_acColor('unknown')}; font-weight:bold;">${esc(tag)}</span><span style="color:#666;" title="Images in this dataset using this tag">${count}×</span>`;
-                div.onclick = () => { input.value = tag; suggBox.style.display = 'none'; input.focus(); };
-                suggBox.appendChild(div);
-            });
-        }
-        suggBox.style.display = 'block';
+        window.BooruSuggest.rows(suggBox, list, { pick, tail, wiki: openWiki,
+            keep: t => (t.aliasSource === 'e621' ? window.e621AliasClickBehavior : window.aliasClickBehavior) === 'keep' });
     }
-    const listSig = (list) => list.map(t => t.group + ':' + t.key).join('|');
+    const listSig = (list) => list.map(t => t.key + ':' + t.main + ':' + t.d + ':' + t.e).join('|');
 
     let timeout = null;
     let token = 0;
@@ -429,7 +416,7 @@ function setupDanbooruAutocomplete(inputId, direction = 'up') {
                 if (window.danbooruInfoEnabled === false) { suggBox.style.display = 'none'; return; }
                 window.enrichBooruSuggestions(list);   // new / incomplete tags → saved in the cache files, with wiki text
 
-                if (list.length === 0) { if (shownSig === null) renderUsedOnlySuggestions(rawVal, true); return; }
+                if (list.length === 0) { if (shownSig === null) renderUsedOnlySuggestions(rawVal); return; }
                 if (listSig(list) === shownSig) return;
                 renderBooruList(list, rawVal);
             } catch(err) {}

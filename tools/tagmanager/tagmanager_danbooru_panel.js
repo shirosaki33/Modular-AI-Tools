@@ -123,7 +123,7 @@
         .dbp-result.open { display: block; }
         .dbp-tag-title { font-size: 15px; font-weight: bold; color: #4db8ff; margin-bottom: 4px; }
         .dbp-tag-cat { font-size: 12px; color: #aaa; margin-left: 8px; }
-        .dbp-offline.json { color: #ffd23f; background: #2a220a; border-color: #5a4a1a; }
+        .dbp-offline.json { cursor: pointer !important; color: #ffd23f; background: #2a220a; border-color: #5a4a1a; }
         .dbp-offline { display: inline-block; font-size: 9px; font-weight: bold; letter-spacing: 0.4px; color: #00ff99; background: #0d2a18; border: 1px solid #1f5a3a; border-radius: 8px; padding: 1px 7px; margin-bottom: 6px; cursor: help; user-select: none; }
         .dbp-desc { color: #ccc; font-size: 13px; line-height: 1.5; max-height: 450px; overflow-y: auto; margin: 8px 0; padding-right: 5px; }
 
@@ -242,24 +242,8 @@
     })();
 
     /* ---------- CONVERSOR DE DTEXT PARA HTML ---------- */
-    window.formatDanbooruDText = function(text) {
-        if (!text) return "";
-        return text
-            .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
-            .replace(/\[\s*\[\s*([^|\]]+?)\s*(?:\|\s*([^\]]+?))?\s*\]\s*\]/g, (m, tag, label) => {
-                const url = `https://danbooru.donmai.us/wiki_pages/${encodeURIComponent(tag.replace(/ /g, '_'))}`;
-                return `<a href="${url}" target="_blank" style="color:#4db8ff; text-decoration:none; font-weight:bold;">${label || tag.replace(/_/g, ' ')}</a>`;
-            })
-            .replace(/(?:\[?\s*post\s*#|post:)\s*(\d+)\s*\]?/gi, '<a href="https://danbooru.donmai.us/posts/$1" target="_blank" style="color:#00ff99; text-decoration:none; font-weight:bold; background:#0d2a18; padding:2px 6px; border-radius:4px; border:1px solid #00aa66; white-space:nowrap;">📸 IMG #$1</a>')
-            .replace(/!?asset\s*#\d+/gi, '<span style="color:#888; font-style:italic; font-weight:bold;">[IMG]</span>')
-            .replace(/^h[1-6]\.\s+(.*)$/gm, '<b style="color:#eee; display:block; margin-top:12px; margin-bottom:4px; border-bottom:1px solid #333; padding-bottom:4px;">$1</b>')
-            .replace(/"([^"]+)":\s*(\/[^\s"<]+)/g, '<a href="https://danbooru.donmai.us$2" target="_blank" style="color:#4db8ff; text-decoration:underline;">$1</a>')
-            .replace(/"([^"]+)":\s*(https?:\/\/[^\s]+)/g, '<a href="$2" target="_blank" style="color:#4db8ff; text-decoration:underline;">$1</a>')
-            .replace(/\[\s*(https?:\/\/[^\s\]]+)\s+([^\]]+)\s*\]/g, '<a href="$1" target="_blank" style="color:#4db8ff; text-decoration:underline;">$2</a>')
-            .replace(/\[\s*b\s*\](.*?)\[\s*\/\s*b\s*\]/gi, '<b>$1</b>')
-            .replace(/\[\s*i\s*\](.*?)\[\s*\/\s*i\s*\]/gi, '<i>$1</i>')
-            .replace(/\n/g, '<br>');
-    };
+    // The converter is shared with the Prompt Helper: tools/shared/booru_dtext.js
+    window.formatDanbooruDText = (text, host) => window.BooruDText.html(text, host);
 
     /* ---------- TRADUÇÃO ---------- */
     async function translateDescNode(descEl) {
@@ -279,7 +263,7 @@
             let translated = "";
             if (data && data[0]) data[0].forEach(part => { if (part[0]) translated += part[0]; });
 
-            descEl.innerHTML = window.formatDanbooruDText(translated) || backup;
+            descEl.innerHTML = window.formatDanbooruDText(translated, descEl.dataset.host) || backup;
         } catch (e) {
             descEl.innerHTML = backup;
             if (window.showAlert) window.showAlert("Error translating.", "error");
@@ -322,7 +306,7 @@
         const when = ts ? new Date(ts).toLocaleString('en-US') : 'unknown date';
         const kind = full === false ? 'Short summary (first 800 characters) read from the local file — no request to the site.' : 'Full text read from the local file — no request to the site.';
         const json = window.WikiFull.source() === 'json';
-        const from = json ? 'Reading from the JSON files. For faster reading, use Build SQL database (⚙️ of the index page).' : 'Reading from the SQL database.';
+        const from = json ? 'Reading from the JSON files. Click to build the SQL database (faster reading).' : 'Reading from the SQL database.';
         return `<span class="dbp-offline dbp-offline-move${json ? ' json' : ''}" title="${from}\n${kind}\nSaved: ${DBP_ESC(when)}">${json ? 'offline · JSON' : 'offline'}${full === false ? ' · summary' : ''}</span>`;
     }
     /* The offline tag goes next to the source title ("Danbooru  offline · summary"), easier to see. */
@@ -350,7 +334,7 @@
         new MutationObserver(() => { if (document.querySelector('.dbp-offline-move')) move(); }).observe(document.documentElement, { childList: true, subtree: true });
     })();
     // Shows what is saved when the live wiki could not be loaded. Returns true when something was shown.
-    function dbpShowSavedText(descEl, fromFile, info, fix) {
+    function dbpShowSavedText(descEl, fromFile, info) {
         let text = fromFile ? fromFile.text : ((info && info.hasWikiInfo && info.description) || '');
         if (!text) return false;
         // Summaries saved by the old cleaner lost the linked words ("such as ]s, ]s"): the leftover brackets
@@ -362,9 +346,8 @@
             text = text.replace(/\s*\[\s*\]\s*/g, ' … ').replace(/\](\w*)/g, '…').replace(/\[/g, '…');
         }
         descEl.dataset.original = text;
-        let html = window.formatDanbooruDText(text);
+        let html = window.formatDanbooruDText(text, descEl.dataset.host);
         if (broken) html += '<div style="font-size:10px; color:#888; margin-top:6px;">⚠️ Old summary: some linked words were lost (…). It is replaced by the clean version automatically when the site is online.</div>';
-        if (fix) html = fix(html);
         // from the wiki file, or (no file entry) from the tag cache: both are offline copies
         descEl.innerHTML = (fromFile ? dbpOfflineBadge(fromFile.ts, fromFile.full)
             : `<span class="dbp-offline dbp-offline-move" title="Saved summary from the tag cache; the site could not be reached.">offline · summary</span>`) + html;
@@ -408,6 +391,7 @@
         suggBox.style.display = 'none';
         wrap.appendChild(suggBox);
         wrap._suggBox = suggBox;
+        window.BooruSuggest.keys(wrap, suggBox);
 
         let timeout = null;
         let token = 0;
@@ -427,38 +411,11 @@
                     if (myToken !== token) return; // stale response
                     if (typeof window.enrichBooruSuggestions === 'function') window.enrichBooruSuggestions(list);
 
-                    suggBox.innerHTML = '';
-                    if (list.length === 0) { suggBox.style.display = 'none'; return; }
-
-                    const hasBoth = list.some(t => t.group === 'danbooru') && list.some(t => t.group === 'e621');
-                    let lastGroup = null;
-                    list.forEach(t => {
-                        if (hasBoth && t.group !== lastGroup && typeof window.makeSuggestionDivider === 'function') {
-                            suggBox.appendChild(window.makeSuggestionDivider(t.group === 'danbooru' ? 'Danbooru' : 'e621'));
-                            lastGroup = t.group;
-                        }
-                        const firstSite = DBP_SITES[t.group] || DBP_SITES[t.sites[0]];
-                        const srcColors = window.TAG_SOURCE_COLORS || { danbooru: '#4db8ff', e621: '#f48fb1' };
-                        const color = t.sites.includes('danbooru') ? srcColors.danbooru : srcColors.e621;
-                        const displayName = t.name.replace(/_/g, ' ');
-                        const aliasToSpaced = (t.isAlias && t.aliasTo) ? t.aliasTo.replace(/_/g, ' ') : '';
-                        const arrowHtml = t.isAlias ? ` <span class="db-alias-arrow">➜ ${DBP_ESC(aliasToSpaced)}</span>` : '';
-                        const badges = t.sites.map(s => `<span class="dbp-src-badge ${s === 'e621' ? 'e6' : 'db'}">${DBP_SITES[s].badge}</span>`).join('');
-                        const countHtml = (t.isAlias && t.isDeprecated) ? '<span class="db-dep-badge" title="Deprecated tag: it was merged into / replaced by the tag after the ➜ arrow.">deprecated</span>' : (t.post_count > 0 ? Number(t.post_count).toLocaleString() : 'Alias');   // alias: "deprecated" instead of the counter
-
-                        const div = document.createElement('div');
-                        div.className = 'db-sugg-item';
-                        div.innerHTML = `<span style="color:${color}; font-weight:bold;">${DBP_ESC(displayName)}${arrowHtml}${badges}</span><span style="color:#666;">${countHtml}</span>`;
-                        div.onclick = () => {
-                            suggBox.style.display = 'none';
-                            const keepAlias = (DBP_SITES[t.aliasSite] || firstSite).aliasBehavior() === 'keep';
-                            const finalTag = (t.isAlias && !keepAlias) ? aliasToSpaced : displayName;
-                            input.value = finalTag;
-                            dbpPerformSearch(finalTag);
-                        };
-                        suggBox.appendChild(div);
+                    window.BooruSuggest.rows(suggBox, list, {
+                        wiki: (site, tag, alias) => { suggBox.style.display = 'none'; input.value = alias || tag; dbpPerformSearch(alias || tag); },
+                        keep: t => (DBP_SITES[t.aliasSite] || DBP_SITES[t.group]).aliasBehavior() === 'keep',
+                        pick: (finalTag) => { suggBox.style.display = 'none'; input.value = finalTag; dbpPerformSearch(finalTag); }
                     });
-                    suggBox.style.display = 'block';
                 } catch (err) {}
             }, 600);
         });
@@ -779,13 +736,14 @@
         const descEl = document.getElementById('dbpDesc-' + site.key);
         const trBtn = document.getElementById('dbpTr-' + site.key);
         descEl.dataset.original = '';
+        descEl.dataset.host = host;
 
         // Expand save mode: the full text is already in the local file — no request, flagged "offline".
         const fromFile = await dbpFullFromFile(site.key, key);
         if (token !== dbpSearchToken) return;
         if (dbpUseFile(fromFile)) {
             descEl.dataset.original = fromFile.text;
-            descEl.innerHTML = dbpOfflineBadge(fromFile.ts, fromFile.full) + window.formatDanbooruDText(fromFile.text).split('https://danbooru.donmai.us/').join(`https://${host}/`);
+            descEl.innerHTML = dbpOfflineBadge(fromFile.ts, fromFile.full) + window.formatDanbooruDText(fromFile.text, host);
             trBtn.style.display = 'inline-block';
             trBtn.onclick = () => translateDescNode(descEl);
             return;
@@ -799,8 +757,7 @@
                 if (wData && wData.body && wData.body.trim()) {
                     if (dbpStoreOn()) site.saveFull(key, wData.body);
                     descEl.dataset.original = wData.body;
-                    // formatDanbooruDText builds Danbooru links; point them to this card's own site.
-                    descEl.innerHTML = window.formatDanbooruDText(wData.body).split('https://danbooru.donmai.us/').join(`https://${host}/`);
+                    descEl.innerHTML = window.formatDanbooruDText(wData.body, host);
                     trBtn.style.display = 'inline-block';
                     trBtn.onclick = () => translateDescNode(descEl);
                 } else {
@@ -1160,7 +1117,7 @@
         const fromFile = await dbpFullFromFile('danbooru', tagLower);
         if (dbpUseFile(fromFile)) {
             descEl.dataset.original = fromFile.text;
-            descEl.innerHTML = dbpOfflineBadge(fromFile.ts, fromFile.full) + window.formatDanbooruDText(fromFile.text);
+            descEl.innerHTML = dbpOfflineBadge(fromFile.ts, fromFile.full) + window.formatDanbooruDText(fromFile.text, descEl.dataset.host);
             return;
         }
 
@@ -1171,7 +1128,7 @@
                 if (wData && wData.body && wData.body.trim()) {
                     if (dbpStoreOn() && window.dbSaveWikiFull) window.dbSaveWikiFull(tagLower, wData.body);
                     descEl.dataset.original = wData.body;
-                    descEl.innerHTML = window.formatDanbooruDText(wData.body);
+                    descEl.innerHTML = window.formatDanbooruDText(wData.body, descEl.dataset.host);
                 } else {
                     descEl.innerHTML = "Wiki of this tag is empty";
                 }
@@ -1231,6 +1188,7 @@
 
         descEl.innerHTML = "Loading full wiki description...";
         descEl.dataset.original = "";
+        descEl.dataset.host = host;
         catEl.innerHTML = '';
         linkEl.href = `https://${host}/wiki_pages/${encodeURIComponent(tagLower.replace(/ /g, '_'))}`;
 
@@ -1249,7 +1207,7 @@
         const fromFile = await dbpFullFromFile('e621', tagLower);
         if (dbpUseFile(fromFile)) {
             descEl.dataset.original = fromFile.text;
-            descEl.innerHTML = dbpOfflineBadge(fromFile.ts, fromFile.full) + window.formatDanbooruDText(fromFile.text);
+            descEl.innerHTML = dbpOfflineBadge(fromFile.ts, fromFile.full) + window.formatDanbooruDText(fromFile.text, descEl.dataset.host);
             return;
         }
 
@@ -1260,7 +1218,7 @@
                 if (wData && wData.body && wData.body.trim()) {
                     if (dbpStoreOn() && window.e621SaveWikiFull) window.e621SaveWikiFull(tagLower, wData.body);
                     descEl.dataset.original = wData.body;
-                    descEl.innerHTML = window.formatDanbooruDText(wData.body);
+                    descEl.innerHTML = window.formatDanbooruDText(wData.body, descEl.dataset.host);
                 } else {
                     descEl.innerHTML = "Wiki of this tag is empty";
                 }
@@ -1318,6 +1276,7 @@
         const slug = encodeURIComponent(tagLower.replace(/ /g, '_'));
         descEl.innerHTML = 'Loading full wiki description...';
         descEl.dataset.original = '';
+        descEl.dataset.host = host;
         catEl.innerHTML = '';
         linkEl.href = `https://${host}/wiki_pages/${slug}`;
 
@@ -1339,7 +1298,7 @@
         const fromFile = await dbpFullFromFile(site, tagLower);
         if (dbpUseFile(fromFile)) {
             descEl.dataset.original = fromFile.text;
-            descEl.innerHTML = dbpOfflineBadge(fromFile.ts, fromFile.full) + window.formatDanbooruDText(fromFile.text);
+            descEl.innerHTML = dbpOfflineBadge(fromFile.ts, fromFile.full) + window.formatDanbooruDText(fromFile.text, descEl.dataset.host);
             return;
         }
         try {
@@ -1351,7 +1310,7 @@
                     const saver = e6 ? window.e621SaveWikiFull : window.dbSaveWikiFull;
                     if (dbpStoreOn() && saver) saver(tagLower, wData.body);
                     descEl.dataset.original = wData.body;
-                    descEl.innerHTML = window.formatDanbooruDText(wData.body);
+                    descEl.innerHTML = window.formatDanbooruDText(wData.body, descEl.dataset.host);
                 } else {
                     descEl.innerHTML = 'Wiki of this tag is empty';
                 }

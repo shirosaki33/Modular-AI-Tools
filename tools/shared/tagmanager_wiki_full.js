@@ -122,6 +122,38 @@
             return r.json();
         }
     };
+
+    /* Click on a yellow "offline · JSON" badge (class .json): offers to build the SQL copy, in the background. */
+    const say = (text, type) => { if (typeof window.showAlert === 'function') window.showAlert(text, type); };
+    const status = async () => { const r = await fetch('/api/sql/status', { cache: 'no-store' }); if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); };
+    const RELOAD = 'The SQL database is ready. Reload this page to use it?\n\nSave your work first if something is not saved yet.';
+    let busy = false;
+    async function offerBuild() {
+        if (busy) return;
+        busy = true;
+        try {
+            let s = await status();
+            if (s.state !== 'ready') {
+                if (!s.busy) {
+                    if (!confirm('Build SQL database now?\n\nThe tags and wikis are being read from the JSON files. The SQL database makes this page open faster and use much less memory. The JSON files are not changed.\n\nIt runs in the background and you can keep working.')) return;
+                    const r = await fetch('/api/sql/build', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+                    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).message || 'HTTP ' + r.status);
+                }
+                say('Building the SQL database… you can keep working.', 'info');
+                do { await new Promise(r => setTimeout(r, 2000)); s = await status(); } while (s.busy);
+                if (s.state !== 'ready') throw new Error(s.error || 'it was not created');
+            }
+            say('SQL database ready ✓ Reload the page to use it.', 'success');
+            if (confirm(RELOAD)) location.reload();
+        } catch (e) { say('Could not build the SQL database: ' + (e.message || e), 'error'); }
+        finally { busy = false; }
+    }
+    document.addEventListener('click', e => {
+        const b = e.target && e.target.closest && e.target.closest('.offline-badge.json, .dbp-offline.json');
+        if (!b || !isLocal) return;
+        e.preventDefault(); e.stopPropagation();
+        offerBuild();
+    }, true);
 })();
 
 (function () {

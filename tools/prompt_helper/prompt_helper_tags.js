@@ -46,24 +46,8 @@ function esc(s) {
     return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
-/* ---------- DText -> HTML (same renderer as the Tag Manager's Tag Interrogator, host-aware) ---------- */
-function formatDText(text, host) {
-    if (!text) return "";
-    return text
-        .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
-        .replace(/\[\s*\[\s*([^|\]]+?)\s*(?:\|\s*([^\]]+?))?\s*\]\s*\]/g, (m, tag, label) => {
-            const url = `https://${host}/wiki_pages/${encodeURIComponent(tag.replace(/ /g, '_'))}`;
-            return `<a href="${url}" target="_blank" style="color:#4db8ff; text-decoration:none; font-weight:bold;">${label || tag.replace(/_/g, ' ')}</a>`;
-        })
-        .replace(/(?:\[?\s*post\s*#|post:)\s*(\d+)\s*\]?/gi, `<a href="https://${host}/posts/$1" target="_blank" style="color:#00ff99; text-decoration:none; font-weight:bold; background:#0d2a18; padding:2px 6px; border-radius:4px; border:1px solid #00aa66; white-space:nowrap;">📸 IMG #$1</a>`)
-        .replace(/!?asset\s*#\d+/gi, '<span style="color:#888; font-style:italic; font-weight:bold;">[IMG]</span>')
-        .replace(/^h[1-6]\.\s+(.*)$/gm, '<b style="color:#eee; display:block; margin-top:12px; margin-bottom:4px; border-bottom:1px solid #333; padding-bottom:4px;">$1</b>')
-        .replace(/"([^"]+)":\s*(https?:\/\/[^\s]+)/g, '<a href="$2" target="_blank" style="color:#4db8ff; text-decoration:underline;">$1</a>')
-        .replace(/\[\s*(https?:\/\/[^\s\]]+)\s+([^\]]+)\s*\]/g, '<a href="$1" target="_blank" style="color:#4db8ff; text-decoration:underline;">$2</a>')
-        .replace(/\[\s*b\s*\](.*?)\[\s*\/\s*b\s*\]/gi, '<b>$1</b>')
-        .replace(/\[\s*i\s*\](.*?)\[\s*\/\s*i\s*\]/gi, '<i>$1</i>')
-        .replace(/\n/g, '<br>');
-}
+// DText -> HTML: shared with the Tag Manager (tools/shared/booru_dtext.js)
+const formatDText = (text, host) => window.BooruDText.html(text, host);
 
 // ---------- Cache mode badge ----------
 function updateCacheBadge() {
@@ -178,6 +162,7 @@ async function lookupOffline(site, raw, usableOnly) {
         targetKey = String(entry.aliasTo).toLowerCase().replace(/_/g, ' ');
         entry = cache[targetKey] || entry;
     }
+    if (entry && !window.WikiFull.ready()) await Promise.race([window.WikiFull.load(), new Promise(r => setTimeout(r, 3000))]);   // page just opened: the saved wikis are still loading
     if (entry) await window.WikiFull.ensure(site.key, targetKey);
     let full = window.WikiFull.get(site.key, targetKey);
     const noWiki = !full && phNoWiki(entry);
@@ -304,7 +289,7 @@ function renderCard(res) {
     html += `<div class="result-tag-title">${esc(displayName)}</div>`;
     html += `<div class="result-tag-meta"><span style="color:${color}">● ${esc(label)}</span> · ${Number(t.post_count || 0).toLocaleString()} posts${deprecated ? ' <span style="color:#f48fb1;">· Deprecated / Alias</span>' : ''}</div>`;
     const fromJson = res.offline && window.WikiFull && window.WikiFull.source() === 'json';
-    const offBadge = res.offline ? `<span class="offline-badge${fromJson ? ' json' : ''}" title="${fromJson ? 'Reading from the JSON files. For faster reading, use Build SQL database (⚙️ of the index page).' : 'Reading from the SQL database.'}${res.fileFull === false ? ' — short summary (first 800 characters)' : ''}${res.fileTs ? ' — saved ' + esc(new Date(res.fileTs).toLocaleString('en-US')) : ''}${res.fromFilesOnly ? (res.offlineFirst ? ' (tag and text already saved: no request to the site)' : ' (site unreachable: shown entirely from local files)') : ''}">${res.fileFull === false ? `offline${fromJson ? ' · JSON' : ''} · summary` : `offline${fromJson ? ' · JSON' : ''}`}</span>` : '';
+    const offBadge = res.offline ? `<span class="offline-badge${fromJson ? ' json' : ''}" title="${fromJson ? 'Reading from the JSON files. Click to build the SQL database (faster reading).' : 'Reading from the SQL database.'}${res.fileFull === false ? ' — short summary (first 800 characters)' : ''}${res.fileTs ? ' — saved ' + esc(new Date(res.fileTs).toLocaleString('en-US')) : ''}${res.fromFilesOnly ? (res.offlineFirst ? ' (tag and text already saved: no request to the site)' : ' (site unreachable: shown entirely from local files)') : ''}">${res.fileFull === false ? `offline${fromJson ? ' · JSON' : ''} · summary` : `offline${fromJson ? ' · JSON' : ''}`}</span>` : '';
     const noWiki = res.wikiFailed
         ? `<span style="color:#ff8080; font-style:italic;">Could not load the wiki from ${esc(site.name)} (site error) — try again.</span>`
         : `<span style="color:#666; font-style:italic;">Wiki of this tag is empty</span>`;
@@ -397,6 +382,7 @@ if (window.SharedSettings) window.SharedSettings.register('toggle-e621-sfw', v =
    updated only if they bring something new; 3) tags shown that are new / incomplete are saved in the cache files with their wiki.
    Up to 5 Danbooru + 5 e621. Falls back to the old direct-API search if that module is missing or “Update localhost file” is off (that search never writes). */
 if (window.showE621 === undefined) window.showE621 = true;   // Prompt Helper always searches both sites
+if (window.BooruSuggest) window.BooruSuggest.keys(document.getElementById('tagSearchWrap'), suggBox);
 let suggTimeout = null;
 let suggToken = 0;
 
@@ -425,6 +411,7 @@ async function suggestFromSite(site, nameQuery) {
 }
 
 function renderSuggestions(list) {
+    suggBox.classList.remove('ac-list');
     suggBox.innerHTML = '';
     if (!list || list.length === 0) { suggBox.style.display = 'none'; return; }
     list.forEach(t => {
@@ -456,20 +443,19 @@ tagInput.addEventListener('input', () => {
     const q = raw.replace(/\s+/g, '_');
     const myToken = ++suggToken;
     if (phUpdateOn() && typeof window.fetchBooruSuggestions === 'function') {   // “Update localhost file” off = the old search that never writes to the cache files
-        const toItem = t => ({ name: t.name, count: t.post_count, category: 0, aliasTo: t.isAlias ? t.aliasTo : null, deprecated: !!t.isDeprecated, sites: t.sources });
-        const sig = l => l.map(t => t.name + '|' + t.sites.join('+')).join(',');
+        const sig = l => l.map(t => [t.key, t.main, t.d, t.e].join('|')).join(',');
+        const draw = l => window.BooruSuggest.rows(suggBox, l, { wiki: (site, tag, alias) => { suggBox.style.display = 'none'; performSearch(alias || tag); }, pick: tag => { tagInput.value = tag; suggBox.style.display = 'none'; performSearch(tag); } });
         let shown = null;
         window.fetchBooruSuggestions(q, undefined, { localOnly: true }).then(local => {
             if (myToken !== suggToken || !local.length) return;
-            const list = local.map(toItem); shown = sig(list); renderSuggestions(list);
+            shown = sig(local); draw(local);
         }).catch(() => {});
         suggTimeout = setTimeout(async () => {
             try {
                 const full = await window.fetchBooruSuggestions(q);
                 if (myToken !== suggToken) return; // stale response
                 if (typeof window.enrichBooruSuggestions === 'function' && phUpdateOn()) window.enrichBooruSuggestions(full);
-                const list = full.map(toItem);
-                if (sig(list) !== shown) renderSuggestions(list);
+                if (sig(full) !== shown) draw(full);
             } catch (e) { console.warn('[autocomplete]', e); }
         }, 320);
         return;

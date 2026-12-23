@@ -182,11 +182,21 @@ def tags(local, site, keys):
     return out
 
 
-def search(local, site, text, limit):
-    """Tags with posts whose name contains `text`, most used first: [[tag, count, category, alias of, deprecated]]."""
+def search(local, site, text, limit, ranked=False):
+    """Tags with posts whose name contains `text`: [[tag, count, category, alias of, deprecated]]. Most used first; ranked = the names that start
+    with the text first, then the ones with a word that starts with it, then the rest (each group: most used first)."""
     s = SITES.index(site)
     with _open(db_path(local)) as con:
-        names = [r[0] for r in con.execute('SELECT k FROM tags INDEXED BY tags_n WHERE site = ? AND n > 0 AND instr(k, ?) > 0 ORDER BY n DESC LIMIT ?', (s, text, limit))]
+        names = []
+        if ranked:
+            names = [r[0] for r in con.execute('SELECT k FROM tags WHERE site = ? AND k >= ? AND k < ? AND n > 0 ORDER BY n DESC LIMIT ?', (s, text, text + '\U0010ffff', limit))]
+            if len(names) < limit // 2:                     # few: one pass over the names that have the text further in
+                part = text if len(text) >= 3 else ' ' + text
+                more = [r[0] for r in con.execute('SELECT k FROM tags INDEXED BY tags_n WHERE site = ? AND n > 0 AND instr(k, ?) > 0 ORDER BY n DESC LIMIT ?', (s, part, limit * 10))]
+                more = [k for k in more if not k.startswith(text)]
+                names += sorted(more, key=lambda k: ' ' + text not in k)
+            names = names[:limit]
+        names = names if ranked else [r[0] for r in con.execute('SELECT k FROM tags INDEXED BY tags_n WHERE site = ? AND n > 0 AND instr(k, ?) > 0 ORDER BY n DESC LIMIT ?', (s, text, limit))]
         out = []
         for k in names:
             e = _decode(k, con.execute('SELECT {} FROM tags WHERE site = ? AND k = ?'.format(_COLS), (s, k)).fetchone())

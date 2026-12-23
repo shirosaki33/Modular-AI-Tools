@@ -1179,7 +1179,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 if data.get('site') not in booru_sql.SITES:
                     return self._reply(400, b'{"status": "error", "message": "unknown site"}')
                 if route == '/api/sql/search':
-                    out = booru_sql.search(LOCAL_DIR, data['site'], str(data.get('text') or ''), max(1, min(200, int(data.get('limit') or 10))))
+                    out = booru_sql.search(LOCAL_DIR, data['site'], str(data.get('text') or ''), max(1, min(200, int(data.get('limit') or 10))), bool(data.get('ranked')))
                 else:
                     keys = [k for k in (data.get('keys') or [])[:5000] if isinstance(k, str)]
                     out = (booru_sql.tags if route == '/api/sql/tags' else booru_sql.wiki_texts)(LOCAL_DIR, data['site'], keys)

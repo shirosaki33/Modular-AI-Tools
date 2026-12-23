@@ -1054,11 +1054,17 @@
                 });
                 return true;
             };
+            // opts.ranked (suggestion lists): 0 = the name starts with the text, 1 = a word of it does, 2 = the text is inside it
+            const ranked = !!(opts && opts.ranked);
+            const tier = name => !ranked || name.startsWith(queryLower) ? 0 : name.includes(' ' + queryLower) ? 1 : 2;
+            const byRank = (a, b) => tier(a.name) - tier(b.name) || b.post_count - a.post_count || !!a.isAlias - !!b.isAlias;   // same count: the real tag before its aliases
             // most used first: the first `limit` hits are already the answer, no need to look at the rest
-            for (let i = 0, hits = 0, ks = ix.keys; i < ks.length && hits < limit; i++) if (consider(ks[i])) hits++;
+            for (let i = 0, hits = 0, best = 0, ks = ix.keys; i < ks.length && (ranked ? best < limit && !(hits >= limit && i > 60000) : hits < limit); i++) {
+                if (consider(ks[i])) { hits++; if (ks[i].startsWith(queryLower)) best++; }
+            }
             if (sql) {
                 let rows = [];
-                try { rows = await window.BooruSql.post('search', { site: cfg.id, text: queryLower, limit: limit + 10 }); }   // a few more: the ones marked unknown are left out
+                try { rows = await window.BooruSql.post('search', { site: cfg.id, text: queryLower, limit: limit + 10, ranked }); }   // a few more: the ones marked unknown are left out
                 catch (e) { await goFull(); return searchTagMatches(query, limit, opts); }
                 for (const [name, count, category, aliasTo, isDeprecated] of rows) {
                     if (seenLocal.has(name) || gone.has(name)) continue;
@@ -1069,7 +1075,7 @@
                 }
             }
             ix.extra.forEach(consider);                          // tags added after the index was built
-            localResults.sort((a, b) => b.post_count - a.post_count || a.isAlias - b.isAlias);   // same count: the real tag before its aliases
+            localResults.sort(byRank);
 
             // opts.localOnly: instant answer from the cache (file), no network. The caller then runs
             // the normal search in the background to complete the list with tags the cache doesn't know yet.
@@ -1137,7 +1143,7 @@
                 const ex = dedup.get(k);
                 if (!ex || (r.isAlias && !ex.isAlias)) dedup.set(k, r);
             }
-            const out = Array.from(dedup.values()).sort((a, b) => b.post_count - a.post_count);
+            const out = Array.from(dedup.values()).sort(byRank);
             if (out.length > 0) schedulePersist();
             return out.slice(0, limit);
         }
