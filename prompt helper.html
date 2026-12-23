@@ -110,6 +110,7 @@
         .ph-gear-menu .ph-gear-btns button:hover:not(:disabled) { background: #24384b; }
         .ph-gear-menu .ph-gear-btns button:disabled { opacity: .45; cursor: not-allowed; }
         .ph-gear-menu .ph-gear-note { display: block; color: #777; font-weight: normal; font-size: 10px; line-height: 1.4; margin-top: 2px; }
+        .offline-badge.json { color: #ffd23f; background: #2a220a; border-color: #5a4a1a; }
         .offline-badge { display: inline-block; font-size: 9px; font-weight: bold; letter-spacing: .4px; color: #00ff99; background: #0d2a18; border: 1px solid #1f5a3a; border-radius: 8px; padding: 1px 7px; margin-right: 6px; cursor: help; user-select: none; vertical-align: middle; }
 
         .cache-badge {
@@ -494,16 +495,16 @@
 
 <!-- 2) Tag Manager cores: shared cache layer (write-through only).
      tagmanager_booru_core.js = implementação única usada pelos dois cores. -->
-<script src="tools/shared/tagmanager_wiki_full.js?v=3"></script>
-<script src="tools/shared/tagmanager_booru_core.js?v=3"></script>
+<script src="tools/shared/tagmanager_wiki_full.js?v=6"></script>
+<script src="tools/shared/tagmanager_booru_core.js?v=5"></script>
 <script src="tools/shared/booru_cores.js"></script>
 <script src="tools/shared/booru_shared.js"></script>
 <!-- Danbooru / e621 availability dots (Tag Lookup header) -->
 <script src="tools/shared/booru_status.js"></script>
 
 <!-- 3) Prompt Helper modules -->
-<script src="tools/shared/tagmanager_danbooru_autocomplete.js"></script>
-<script src="tools/prompt_helper/prompt_helper_tags.js"></script>
+<script src="tools/shared/tagmanager_danbooru_autocomplete.js?v=2"></script>
+<script src="tools/prompt_helper/prompt_helper_tags.js?v=5"></script>
 <script src="tools/prompt_helper/prompt_helper_tools.js"></script>
 <script src="tools/prompt_helper/prompt_helper_writer.js"></script>
 <!-- Image → Prompt: core first, then the engines (WebGPU + ONNX = any origin, PyTorch = localhost only) -->

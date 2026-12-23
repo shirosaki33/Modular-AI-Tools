@@ -121,6 +121,11 @@
         <label title="Big cache files are written by a background thread, so the page does not wait for the disk."><input type="checkbox" data-k="cache_saves.background"> Save big cache files in the background</label>
         <label class="row">Background from (KB)<input type="number" min="0" data-k="cache_saves.background_min_kb"></label>
 
+        <div class="settings-group-label">🗄️ SQL database <span style="text-transform:none;font-weight:normal;">(optional, faster reading)</span></div>
+        <div class="note" id="sqlStatus" style="font-size:11px;color:#9aa;"></div>
+        <button class="btn-act" id="btnSqlBuild" title="Creates local/booru_sql.db from the JSON files. The tools then read the tags and the wiki texts from it. The JSON files are not changed: they stay the main database and the backup.">🗄️ Build SQL database</button>
+        <button class="btn-act" id="btnSqlRemove" style="display:none;" title="Deletes local/booru_sql.db. The tools go back to reading the JSON files. Nothing is lost.">🗑 Remove (read the JSON again)</button>
+
         <div id="srvSaved"></div>
     </div>
     
@@ -212,6 +217,14 @@
                 <ul>
                     <li><b>Save big cache files in the background:</b> large files (the Danbooru / e621 caches and the wiki texts can be tens of MB) are written by a background thread, so the page does not wait for the disk. Newer saves of the same file replace older pending ones, and a file is never read while its save is still pending.</li>
                     <li><b>Background from (KB):</b> only saves bigger than this go to the background. Smaller ones are written right away.</li>
+                </ul>
+
+                <h4>🗄️ SQL database <span style="color:#777;font-weight:normal;">(optional)</span></h4>
+                <ul>
+                    <li><b>Build SQL database:</b> creates <code>local/booru_sql.db</code> from the JSON files. Tag Manager and Prompt Helper then ask it only for the tags and wiki texts they show (counts, colors, aliases, autocomplete, wiki), instead of loading everything into memory. It takes from some seconds to about a minute. Reload the tool tabs afterwards.</li>
+                    <li><b>📚 Fill wiki</b> goes over every saved tag, so it still loads the JSON files into the page while that tab is open.</li>
+                    <li>The JSON files stay the main database: downloads and imports only write there, and the SQL file is brought up to date by itself after each import. If it is missing, damaged or out of date, the tools read the JSON.</li>
+                    <li><b>Remove:</b> deletes the SQL file. Nothing is lost, and it can be built again at any time.</li>
                 </ul>
 
                 <h4>🤖 Automations panel — Danbooru / e621 auto-fill <span style="color:#777;font-weight:normal;">(applies within seconds)</span></h4>
@@ -390,6 +403,26 @@
                 }
                 return 'Auto-fill: idle';
             }
+            function paintSql(q, merging) {
+                q = q || { state: 'off' };
+                const size = q.size ? ' · ' + (q.size / 1048576).toFixed(0) + ' MB' : '';
+                const text = q.busy ? (q.state === 'building' && !q.rows ? 'Building…' : 'Updating…')
+                    : q.state === 'ready' ? 'In use ✓ ' + (q.tags || 0).toLocaleString() + ' tags · ' + q.rows.toLocaleString() + ' wiki texts' + size + ' · updated ' + new Date(q.built).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })
+                    : q.state === 'stale' ? 'Out of date: the tools are reading the JSON files' : 'Not built: the tools read the JSON files';
+                $('sqlStatus').textContent = text + (q.error ? ' — last error: ' + q.error : '');
+                $('btnSqlBuild').disabled = $('btnSqlRemove').disabled = !!(q.busy || merging);
+                $('btnSqlBuild').style.display = q.state === 'ready' ? 'none' : '';
+                $('btnSqlRemove').style.display = q.state === 'ready' || q.state === 'stale' ? '' : 'none';
+            }
+            async function sqlAction(action, okText) {
+                $('btnSqlBuild').disabled = $('btnSqlRemove').disabled = true;
+                try {
+                    const r = await fetch('/api/sql/' + action, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+                    const d = await r.json().catch(() => ({}));
+                    flash(r.ok ? okText : (d.message || 'Restart the server first: it is still the previous version.'));
+                } catch (e) { flash('The local server did not answer.'); }
+                status();
+            }
             async function status() {
                 try {
                     const s = await (await fetch('/api/server_status', { cache: 'no-store' })).json();
@@ -399,6 +432,7 @@
                     lines.push('onnxruntime: ' + (on.version ? 'ready ' + on.version : '—'));
                     $('srvStatus').innerHTML = lines.join('<br>');
                     $('autoStatus').textContent = autoLine(s);
+                    paintSql(s.sql, s.merging);
                     const kb = Math.ceil((s.fill_pending || 0) / 1024);
                     $('fillPending').textContent = s.merging ? 'Importing…' : kb ? 'Waiting to be imported: ' + (kb < 1024 ? kb + ' KB' : (kb / 1024).toFixed(1) + ' MB') : 'Nothing waiting to be imported.';
                     $('btnImportFill').disabled = !!s.merging || !kb;
@@ -469,6 +503,8 @@
                 } catch (e) { flash('Could not save the settings.'); }
             }
             inputs.forEach(el => { const go = () => { clearTimeout(timer); timer = setTimeout(save, el.type === 'text' ? 700 : 300); }; el.addEventListener('change', go); if (el.type === 'text') el.addEventListener('input', go); });
+            $('btnSqlBuild').addEventListener('click', () => sqlAction('build', 'Building… the tools use it after you reload them'));
+            $('btnSqlRemove').addEventListener('click', () => sqlAction('remove', 'Removed ✓'));
             $('btnImportFill').addEventListener('click', async () => {
                 try {
                     const r = await fetch('/api/autofill_control', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'import' }) });

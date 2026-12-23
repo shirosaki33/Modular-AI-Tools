@@ -101,21 +101,29 @@ async function fetchTagExact(site, name) {
     return firstOf(await apiGet(`https://${site.host()}/tags.json?search[name]=${encodeURIComponent(name)}&limit=1`));
 }
 
+// The saved data says that this tag has no wiki (checked in the last 180 days, as the server's auto-fill does): nothing to ask.
+const phNoWiki = e => !!(e && e.wikiChecked && e.hasWikiInfo === false && Date.now() - (e.wikiTs || 0) < 180 * 24 * 3600 * 1000);
+
 /* Exact tag -> alias redirect -> wiki. Always asks the site directly. */
 async function lookupSite(site, raw) {
     // Offline first: saved tag + usable saved text = no request at all.
-    const saved0 = lookupOffline(site, raw, true);
+    const saved0 = await lookupOffline(site, raw, true);
     if (saved0) { saved0.offlineFirst = true; return saved0; }
 
     const name = raw.trim().toLowerCase().replace(/\s+/g, '_');
     const host = site.host();
 
+    const client = site.key === 'danbooru' ? window.danbooruClient : window.e621Client;
+    const saved1 = client ? client.cache()[name.replace(/_/g, ' ')] : null;            // read by lookupOffline() above
+    const askAlias = () => apiGet(`https://${host}/tag_aliases.json?search[antecedent_name]=${encodeURIComponent(name)}&search[status]=active&limit=1`).catch(() => null);
+    // a tag that is not saved is often an alias or does not exist on this site: both questions at once
+    const aliasP = saved1 ? null : askAlias();
     let tag = await fetchTagExact(site, name);
     let aliasTo = null;
 
     if (!tag || !(Number(tag.post_count) > 0) || tag.is_deprecated) {
         try {
-            const al = firstOf(await apiGet(`https://${host}/tag_aliases.json?search[antecedent_name]=${encodeURIComponent(name)}&search[status]=active&limit=1`));
+            const al = firstOf(await (aliasP || askAlias()));
             if (al && al.consequent_name) {
                 aliasTo = al.consequent_name;
                 const target = await fetchTagExact(site, aliasTo);
@@ -126,20 +134,24 @@ async function lookupSite(site, raw) {
 
     if (!tag) {
         let suggestions = [];
-        try {
+        try { if (client) suggestions = await client.searchTagMatches(name, 6, { localOnly: true }); } catch (e) {}   // the saved tags first
+        if (!suggestions.length) try {
             suggestions = listOf(await apiGet(`https://${host}/tags.json?search[name_matches]=*${encodeURIComponent(name)}*&search[order]=count&limit=6`));
         } catch (e) {}
         return { site, query: name, tag: null, aliasTo: null, body: null, suggestions };
     }
 
     let body = null, fromFile = null, wikiFailed = false;
+    if (phFileOn()) await window.WikiFull.ensure(site.key, tag.name);
     const saved = phFileOn() ? window.WikiFull.get(site.key, tag.name) : null;
     if (phUsable(saved)) {
         // Usable wiki already in local/wiki_full.json — no wiki request, flagged "offline" / "offline · summary".
         fromFile = saved; body = saved.text;
     } else {
         try {
-            const w = await apiGet(`https://${host}/wiki_pages/${encodeURIComponent(tag.name)}.json`);
+            // e621 dropped /wiki_pages/<name>.json: its wiki is found by searching the title
+            const w = site.key === 'e621' ? firstOf(await apiGet(`https://${host}/wiki_pages.json?search[title]=${encodeURIComponent(tag.name)}&limit=1`))
+                : await apiGet(`https://${host}/wiki_pages/${encodeURIComponent(tag.name)}.json`);
             if (w && w.body && w.body.trim()) body = w.body;
         } catch (e) {
             wikiFailed = true;   // site error: this is NOT the same as "the tag has no wiki"
@@ -153,10 +165,12 @@ async function lookupSite(site, raw) {
 /* A tag already saved (cache entry + wiki_full.json) shown entirely from the files.
    usableOnly = true (offline-first, before any request): only a known tag (not "unknown", has posts or an alias)
    whose saved text is usable. usableOnly = false (site unreachable): any saved text. */
-function lookupOffline(site, raw, usableOnly) {
+async function lookupOffline(site, raw, usableOnly) {
     if (!phFileOn()) return null;
     const cache = site.key === 'danbooru' ? window.danbooruCache : window.e621Cache;
     const key = String(raw || '').trim().toLowerCase().replace(/_/g, ' ');
+    const client = site.key === 'danbooru' ? window.danbooruClient : window.e621Client;
+    if (client && client.need) await client.need([key]);           // SQL copy: brings the tag and, for an alias, its main tag
     let entry = cache && cache[key];
     let aliasTo = null, targetKey = key;
     if (entry && entry.aliasTo) {
@@ -164,10 +178,13 @@ function lookupOffline(site, raw, usableOnly) {
         targetKey = String(entry.aliasTo).toLowerCase().replace(/_/g, ' ');
         entry = cache[targetKey] || entry;
     }
-    const full = window.WikiFull.get(site.key, targetKey);
+    if (entry) await window.WikiFull.ensure(site.key, targetKey);
+    let full = window.WikiFull.get(site.key, targetKey);
+    const noWiki = !full && phNoWiki(entry);
+    if (noWiki) full = { text: '', ts: entry.wikiTs, full: true };
     if (!entry || !full) return null;
     if (usableOnly) {
-        if (!phUsable(full)) return null;
+        if (!noWiki && !phUsable(full)) return null;
         const u = window.unknownTagsCache && (window.unknownTagsCache[key] || window.unknownTagsCache[targetKey]);
         if (u && u[site.key]) return null;                                   // marked unknown: let the site decide
         if (!(Number(entry.count) > 0) && !aliasTo) return null;             // no proof the tag exists: ask the site
@@ -286,7 +303,8 @@ function renderCard(res) {
     }
     html += `<div class="result-tag-title">${esc(displayName)}</div>`;
     html += `<div class="result-tag-meta"><span style="color:${color}">● ${esc(label)}</span> · ${Number(t.post_count || 0).toLocaleString()} posts${deprecated ? ' <span style="color:#f48fb1;">· Deprecated / Alias</span>' : ''}</div>`;
-    const offBadge = res.offline ? `<span class="offline-badge" title="Read from local/wiki_full.json${res.fileFull === false ? ' — short summary (first 800 characters)' : ''}${res.fileTs ? ' — saved ' + esc(new Date(res.fileTs).toLocaleString('en-US')) : ''}${res.fromFilesOnly ? (res.offlineFirst ? ' (tag and text already saved: no request to the site)' : ' (site unreachable: shown entirely from local files)') : ''}">${res.fileFull === false ? 'offline · summary' : 'offline'}</span>` : '';
+    const fromJson = res.offline && window.WikiFull && window.WikiFull.source() === 'json';
+    const offBadge = res.offline ? `<span class="offline-badge${fromJson ? ' json' : ''}" title="${fromJson ? 'Reading from the JSON files. For faster reading, use Build SQL database (⚙️ of the index page).' : 'Reading from the SQL database.'}${res.fileFull === false ? ' — short summary (first 800 characters)' : ''}${res.fileTs ? ' — saved ' + esc(new Date(res.fileTs).toLocaleString('en-US')) : ''}${res.fromFilesOnly ? (res.offlineFirst ? ' (tag and text already saved: no request to the site)' : ' (site unreachable: shown entirely from local files)') : ''}">${res.fileFull === false ? `offline${fromJson ? ' · JSON' : ''} · summary` : `offline${fromJson ? ' · JSON' : ''}`}</span>` : '';
     const noWiki = res.wikiFailed
         ? `<span style="color:#ff8080; font-style:italic;">Could not load the wiki from ${esc(site.name)} (site error) — try again.</span>`
         : `<span style="color:#666; font-style:italic;">Wiki of this tag is empty</span>`;
@@ -339,7 +357,7 @@ async function performSearch(rawTag) {
             renderCard(res);
             writeThrough(res);
         } catch (err) {
-            const off = lookupOffline(site, q);
+            const off = await lookupOffline(site, q);
             if (off) { renderCard(off); return; }
             console.error(site.name, err);
             renderCardError(site, err);
@@ -362,7 +380,7 @@ document.getElementById('sfwToggle').addEventListener('change', (e) => {
         if (q) {
             const site = SITES.e621;
             setCardLoading(site);
-            lookupSite(site, q).then(r => { renderCard(r); writeThrough(r); }).catch(err => { const off = lookupOffline(site, q); off ? renderCard(off) : renderCardError(site, err); });
+            lookupSite(site, q).then(r => { renderCard(r); writeThrough(r); }).catch(async err => { const off = await lookupOffline(site, q); off ? renderCard(off) : renderCardError(site, err); });
         }
     }
 });

@@ -123,7 +123,8 @@
         .dbp-result.open { display: block; }
         .dbp-tag-title { font-size: 15px; font-weight: bold; color: #4db8ff; margin-bottom: 4px; }
         .dbp-tag-cat { font-size: 12px; color: #aaa; margin-left: 8px; }
-        .dbp-offline { display: inline-block; font-size: 9px; font-weight: bold; letter-spacing: 0.4px; text-transform: lowercase; color: #00ff99; background: #0d2a18; border: 1px solid #1f5a3a; border-radius: 8px; padding: 1px 7px; margin-bottom: 6px; cursor: help; user-select: none; }
+        .dbp-offline.json { color: #ffd23f; background: #2a220a; border-color: #5a4a1a; }
+        .dbp-offline { display: inline-block; font-size: 9px; font-weight: bold; letter-spacing: 0.4px; color: #00ff99; background: #0d2a18; border: 1px solid #1f5a3a; border-radius: 8px; padding: 1px 7px; margin-bottom: 6px; cursor: help; user-select: none; }
         .dbp-desc { color: #ccc; font-size: 13px; line-height: 1.5; max-height: 450px; overflow-y: auto; margin: 8px 0; padding-right: 5px; }
 
         .dbp-btn-scan { background: #00aa66; color: #000; border: none; border-radius: 6px; padding: 8px; font-weight: bold; cursor: pointer; font-size: 12px; }
@@ -299,17 +300,30 @@
     const dbpMode = () => window.WikiFull ? window.WikiFull.mode() : 'short';
     const dbpStoreOn = () => dbpFileOn() && dbpMode() !== 'off';
     // { text, ts, full } from local/wiki_full.json (separate file: tagmanager_wiki_full.js) or null
-    const dbpFullFromFile = (siteKey, tag) => dbpFileOn() ? window.WikiFull.get(siteKey, tag) : null;
+    const dbpFullFromFile = async (siteKey, tag) => { if (!dbpFileOn()) return null; await window.WikiFull.ensure(siteKey, tag); return window.WikiFull.get(siteKey, tag); };
     /* Offline first: a text saved in the local file is always used (no request) — the site is only asked when
        nothing is saved, when the saved text needs an update (only the summary while 💾 Wiki text = Full) or when it is
        an old broken summary. */
     function dbpUseFile(fromFile) {
         return !!(fromFile && fromFile.text && !fromFile.broken && (fromFile.full || dbpMode() !== 'full'));
     }
+    /* Wiki page of a tag from the site, as a Response ({ ok, status, json() }). Answers "no wiki" (404) by itself when the saved data
+       already says so. e621 dropped /wiki_pages/<name>.json: its wiki is found by searching the title. */
+    async function dbpFetchWiki(host, name, info) {
+        const none = { ok: false, status: 404, json: async () => null };
+        if (info && info.wikiChecked && info.hasWikiInfo === false && Date.now() - (info.wikiTs || 0) < 180 * 24 * 3600 * 1000) return none;
+        if (!/e(621|926)\.net$/.test(host)) return fetch(`https://${host}/wiki_pages/${encodeURIComponent(name)}.json`);
+        const res = await fetch(`https://${host}/wiki_pages.json?search[title]=${encodeURIComponent(name)}&limit=1`);
+        if (!res.ok) return res;
+        const list = await res.json();
+        return Array.isArray(list) && list[0] ? { ok: true, status: 200, json: async () => list[0] } : none;
+    }
     function dbpOfflineBadge(ts, full) {
         const when = ts ? new Date(ts).toLocaleString('en-US') : 'unknown date';
         const kind = full === false ? 'Short summary (first 800 characters) read from the local file — no request to the site.' : 'Full text read from the local file — no request to the site.';
-        return `<span class="dbp-offline dbp-offline-move" title="${kind}\nSaved: ${DBP_ESC(when)}">${full === false ? 'offline · summary' : 'offline'}</span>`;
+        const json = window.WikiFull.source() === 'json';
+        const from = json ? 'Reading from the JSON files. For faster reading, use Build SQL database (⚙️ of the index page).' : 'Reading from the SQL database.';
+        return `<span class="dbp-offline dbp-offline-move${json ? ' json' : ''}" title="${from}\n${kind}\nSaved: ${DBP_ESC(when)}">${json ? 'offline · JSON' : 'offline'}${full === false ? ' · summary' : ''}</span>`;
     }
     /* The offline tag goes next to the source title ("Danbooru  offline · summary"), easier to see. */
     (function dbpMoveOfflineBadges() {
@@ -767,7 +781,8 @@
         descEl.dataset.original = '';
 
         // Expand save mode: the full text is already in the local file — no request, flagged "offline".
-        const fromFile = dbpFullFromFile(site.key, key);
+        const fromFile = await dbpFullFromFile(site.key, key);
+        if (token !== dbpSearchToken) return;
         if (dbpUseFile(fromFile)) {
             descEl.dataset.original = fromFile.text;
             descEl.innerHTML = dbpOfflineBadge(fromFile.ts, fromFile.full) + window.formatDanbooruDText(fromFile.text).split('https://danbooru.donmai.us/').join(`https://${host}/`);
@@ -777,7 +792,7 @@
         }
 
         try {
-            const wRes = await fetch(`https://${host}/wiki_pages/${encodeURIComponent(wikiName)}.json`);
+            const wRes = await dbpFetchWiki(host, wikiName, info);
             if (token !== dbpSearchToken) return;
             if (wRes.ok) {
                 const wData = await wRes.json();
@@ -1142,7 +1157,7 @@
             catEl.innerHTML = `<span style="color:${DB_CAT_COLORS[info.category] || '#888'}">● ${DB_CAT_LABELS[info.category] || 'Unknown'} (${Number(info.count || 0).toLocaleString()} posts)</span>${deprecatedBadge1}`;
         }
 
-        const fromFile = dbpFullFromFile('danbooru', tagLower);
+        const fromFile = await dbpFullFromFile('danbooru', tagLower);
         if (dbpUseFile(fromFile)) {
             descEl.dataset.original = fromFile.text;
             descEl.innerHTML = dbpOfflineBadge(fromFile.ts, fromFile.full) + window.formatDanbooruDText(fromFile.text);
@@ -1150,7 +1165,7 @@
         }
 
         try {
-            const wRes = await fetch(`https://danbooru.donmai.us/wiki_pages/${encodeURIComponent((info && info.wikiName) ? info.wikiName : tagLower.replace(/ /g, '_'))}.json`);
+            const wRes = await dbpFetchWiki('danbooru.donmai.us', (info && info.wikiName) ? info.wikiName : tagLower.replace(/ /g, '_'), info);
             if (wRes.ok) {
                 const wData = await wRes.json();
                 if (wData && wData.body && wData.body.trim()) {
@@ -1231,7 +1246,7 @@
             catEl.innerHTML = `<span style="color:${window.E621_CAT_COLORS[info.category] || '#888'}">● ${window.E621_CAT_LABELS[info.category] || 'Unknown'} (${Number(info.count || 0).toLocaleString()} posts)</span>${deprecatedBadge}`;
         }
 
-        const fromFile = dbpFullFromFile('e621', tagLower);
+        const fromFile = await dbpFullFromFile('e621', tagLower);
         if (dbpUseFile(fromFile)) {
             descEl.dataset.original = fromFile.text;
             descEl.innerHTML = dbpOfflineBadge(fromFile.ts, fromFile.full) + window.formatDanbooruDText(fromFile.text);
@@ -1239,7 +1254,7 @@
         }
 
         try {
-            const wRes = await fetch(`https://${host}/wiki_pages/${encodeURIComponent((info && info.wikiName) ? info.wikiName : tagLower.replace(/ /g, '_'))}.json`);
+            const wRes = await dbpFetchWiki(host, (info && info.wikiName) ? info.wikiName : tagLower.replace(/ /g, '_'), info);
             if (wRes.ok) {
                 const wData = await wRes.json();
                 if (wData && wData.body && wData.body.trim()) {
@@ -1321,7 +1336,7 @@
             catEl.innerHTML = `<span style="color:#888;">Tag not found on ${e6 ? 'e621' : 'Danbooru'}</span>`;
         }
 
-        const fromFile = dbpFullFromFile(site, tagLower);
+        const fromFile = await dbpFullFromFile(site, tagLower);
         if (dbpUseFile(fromFile)) {
             descEl.dataset.original = fromFile.text;
             descEl.innerHTML = dbpOfflineBadge(fromFile.ts, fromFile.full) + window.formatDanbooruDText(fromFile.text);
@@ -1329,7 +1344,7 @@
         }
         try {
             const name = (info && info.wikiName) ? info.wikiName : tagLower.replace(/ /g, '_');
-            const wRes = await fetch(`https://${host}/wiki_pages/${encodeURIComponent(name)}.json`);
+            const wRes = await dbpFetchWiki(host, name, info);
             if (wRes.ok) {
                 const wData = await wRes.json();
                 if (wData && wData.body && wData.body.trim()) {
@@ -1781,6 +1796,13 @@
         clearTimeout(_dbIconRefreshTimer);
         _dbIconRefreshTimer = setTimeout(() => refreshAll(), 400);
     }
+
+    // SQL copy (tagmanager_booru_core.js): the tags drawn for the first time have just arrived - counts, colors, aliases and icons
+    let _cacheLoadedTimer = null;
+    window.addEventListener('booru-cache-loaded', () => {
+        clearTimeout(_cacheLoadedTimer);
+        _cacheLoadedTimer = setTimeout(() => refreshAll(), 30);
+    });
 
     window.runDanbooruBackgroundScan = async function () {
         if (!window.danbooruInfoEnabled) return;

@@ -545,6 +545,7 @@ class Store:
         self.stats = {}
         self.ulock = threading.RLock()                         # the unknown-tags list is shared by both sites
         self.journals = {s: Journal(os.path.join(local, TEMP_DIR, s + '.jsonl')) for s in SITES}
+        self.changed = {k: set() for s in SITES for k in (s, 'w:' + s)}   # what the temporary files changed (for the SQL copy, booru_sql.patch)
         self.ext_files = set()                                 # files of other programs read but not yet moved into the final files
 
     def jadd(self, site, **rec):
@@ -571,6 +572,8 @@ class Store:
         """One record of a temporary file ({'o': kind, 'k': key, ...}) of site s."""
         c, w = self.cache[s], self.wiki[s]
         o, k = r['o'], r.get('k')
+        if k and o in ('c', 'cx', 'w', 'wx'):
+            self.changed[s if o in ('c', 'cx') else 'w:' + s].add(k)
         if o == 'c' and k and isinstance(r.get('e'), dict):
             if k in c and stamp_of(c[k]) > stamp_of(r['e']):
                 return
@@ -1711,7 +1714,10 @@ def merge_temp(root):
         log('Tag Manager / Prompt Helper were not found in the folder - nothing imported', 'WARN')
         return 0
     try:
-        st = Store(os.path.join(root, 'local'))
+        local = os.path.join(root, 'local')
+        import booru_sql                                        # the optional SQL copy: gets the same changes when it matches the files now
+        had_sql = (booru_sql.info(local) or {}).get('ready')
+        st = Store(local)
         if not st.load():
             log('Some cache file could not be read - nothing imported (the temporary files are kept)', 'WARN')
             return 1
@@ -1722,6 +1728,12 @@ def merge_temp(root):
         st.stats = st.state.get('stats') or {}
         st.commit()
         log('Imported {:,} downloaded changes into the database'.format(n), 'SAVE')
+        if had_sql:
+            try:
+                booru_sql.patch(local, st.cache, st.wiki, st.changed)
+                log('SQL database updated too', 'SAVE')
+            except Exception as e:
+                log('The SQL database could not be updated: {} (the server builds it again)'.format(e), 'WARN')
         return 0
     except Exception as e:
         log('Import failed: {} (the temporary files are kept)'.format(e), 'FAILED')

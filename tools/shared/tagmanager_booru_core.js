@@ -251,7 +251,97 @@
     window.createBooruClient = function (cfg) {
         const D = Object.assign({ batch: 800, single: 350, alias: 350, exists: 350, wiki: 350 }, cfg.delays || {});
         const host = () => cfg.host();
-        const cache = () => (window[cfg.cacheVar] = window[cfg.cacheVar] || {});
+        const cache = () => sql ? store : (window[cfg.cacheVar] = window[cfg.cacheVar] || {});
+        /* ---------- SQL COPY (optional: index > gear, tools/server/booru_sql.py) ----------
+           With it the cache starts empty and holds only the tags that were needed:
+             - await need(keys): brings them (+ the main tag of an alias + the aliases of the tag). Every function that decides
+               something from the cache ("is it saved?") waits for it first;
+             - the rest of the app reads window.danbooruCache[tag] while drawing. That object is a Proxy: the first read of a tag
+               asks for it in the background, and "booru-cache-loaded" tells the lists to draw again when it arrived;
+             - goFull(): loads the whole JSON file, as without SQL (Fill wiki goes over every saved tag; also when SQL fails). */
+        let sql = false, store = null, fullP = null;
+        const asked = new Map();         // key -> true | Promise (being read)
+        const fromDisk = new Set();      // keys whose saved entry is already in `store`
+        const gone = new Set();          // deleted here: the saved one must not come back
+        const lazy = new Set();
+        let lazyTimer = null;
+        const askable = k => typeof k === 'string' && k !== '' && k.length <= 150 && !k.startsWith('nl:') && !k.startsWith('NL:');
+        const ownStamp = e => Math.max((e && e.ts) || 0, (e && e.wikiTs) || 0, (e && e.aliasTs) || 0);
+        // Joins saved entries with what this page learned meanwhile. Returns true when something new came in.
+        function absorb(rows) {
+            let n = 0;
+            for (const k in rows) {
+                const d = rows[k];
+                if (!d || typeof d !== 'object' || gone.has(k)) continue;
+                const m = store[k];
+                if (!m) { store[k] = d; snap.set(k, d); }
+                else if (fromDisk.has(k)) { if (ownStamp(d) <= ownStamp(m)) continue; store[k] = d; snap.set(k, d); }
+                else {
+                    const wasSaved = snap.get(k) === m;
+                    store[k] = ownStamp(m) >= ownStamp(d) ? Object.assign({}, d, m) : d;
+                    snap.set(k, wasSaved ? store[k] : d);          // not saved yet: still different from the saved one, so it is sent
+                }
+                fromDisk.add(k); n++;
+            }
+            if (n) keepIndex();
+            return n > 0;
+        }
+        async function need(keys) {
+            if (!sql) return false;
+            if (fullP) return fullP;
+            const wait = new Set(), fresh = [];
+            for (const k of keys) {
+                if (!askable(k)) continue;
+                const a = asked.get(k);
+                if (a === undefined) { fresh.push(k); asked.set(k, null); } else if (a !== true && a) wait.add(a);
+            }
+            for (let i = 0; i < fresh.length; i += 2000) {
+                const part = fresh.slice(i, i + 2000);
+                const p = window.BooruSql.post('tags', { site: cfg.id, keys: part }).then(rows => {
+                    part.forEach(k => asked.set(k, true));
+                    return sql ? absorb(rows) : false;
+                });
+                part.forEach(k => asked.set(k, p));
+                wait.add(p);
+            }
+            if (!wait.size) return false;
+            try { return (await Promise.all(wait)).some(Boolean); }
+            catch (e) { console.warn(`[${cfg.label}] The SQL copy did not answer: reading ${cfg.localFile}`, e); return goFull(); }
+        }
+        const announce = () => { try { window.dispatchEvent(new CustomEvent('booru-cache-loaded', { detail: { id: cfg.id } })); } catch (e) {} };
+        function askLater(k) {
+            if (!askable(k) || asked.has(k)) return;
+            lazy.add(k);
+            if (!lazyTimer) lazyTimer = setTimeout(() => {
+                lazyTimer = null;
+                const ks = [...lazy]; lazy.clear();
+                need(ks).then(news => { if (news) announce(); }).catch(() => {});
+            }, 10);
+        }
+        function goFull() {
+            if (!sql) return Promise.resolve(false);
+            return fullP || (fullP = (async () => {
+                await readCacheFile(part => {
+                    for (const k in part) if (part[k] && part[k].count === 0 && part[k].aliasChecked && !part[k].aliasTo && !part[k].wikiName) delete part[k];
+                    absorb(part);
+                });
+                sql = false;
+                window[cfg.cacheVar] = store;
+                sidx = null; bump(); announce();
+                return true;
+            })().finally(() => { fullP = null; }));
+        }
+        function startSql() {
+            store = Object.assign({}, window[cfg.cacheVar]);
+            snap = new Map();
+            sql = true;
+            window[cfg.cacheVar] = new Proxy(store, {
+                get(t, k) { if (sql && typeof k === 'string') askLater(k); return t[k]; },
+                deleteProperty(t, k) { forget(k); return delete t[k]; }
+            });
+        }
+        // a deletion is told to the server even when the saved entry was never read here
+        const forget = k => { if (sql) { gone.add(k); if (!snap.has(k)) snap.set(k, null); } };
         const bump = () => { window[cfg.versionVar] = (window[cfg.versionVar] || 0) + 1; };
         /* ---------- SEARCH INDEX (autocomplete) ----------
            The autocomplete used to walk EVERY tag of the cache on each keystroke (Object.entries of 300k+ entries, twice per
@@ -261,6 +351,7 @@
         let sidx = null;   // { ref, ver, keys, extra }
         const searchIndex = () => {
             const c = cache(), ver = window[cfg.versionVar] || 0;
+            if (sql) return sidx && sidx.sql ? sidx : (sidx = { sql: true, keys: [], extra: new Set() });   // the search runs on the server: only what is new here is looked at
             if (sidx && sidx.ref === c && sidx.ver === ver) return sidx;
             const names = [];
             for (const k in c) { const e = c[k]; if (e && (e.count || 0) > 0) names.push(k); }
@@ -369,6 +460,7 @@
             e[cfg.unknownFlag] = true;
             e[cfg.verifiedFlag] = true;
             noteUnknown(cfg.id, key, true);
+            forget(key);
             delete cache()[key];
             keepIndex();
             scheduleUnknownSave();
@@ -525,6 +617,7 @@
 
         function getCachedTag(tag) {
             const key = (tag || '').toLowerCase();
+            if (sql) askLater(key);
             if (isUnknown(key)) {
                 return { count: 0, category: 0, isDeprecated: false, aliasChecked: true, wikiChecked: true, hasWikiInfo: false, ts: Date.now(), wikiTs: Date.now() };
             }
@@ -533,6 +626,7 @@
 
         async function resolveAlias(tagName) {
             const key = tagName.toLowerCase();
+            await need([key]);
             const cached = cache()[key];
             if (cached && cached.aliasChecked && (Date.now() - (cached.aliasTs || 0)) < TTL.alias) return cached.aliasTo || null;
             const r = await fetchAlias(tagName);
@@ -546,6 +640,7 @@
            strict=true:  em erro devolve null; tag inexistente -> { count:0, notFound:true }. */
         async function fetchSingleTagInfo(tagName, force = false, strict = false) {
             const key = tagName.toLowerCase();
+            await need([key, toKey(tagName)]);
             if (isUnknown(key) && !force) return { count: 0, category: 0 };
             const cached = cache()[key];
             if (!force && cached && cached.count !== undefined && (Date.now() - (cached.ts || 0)) < TTL.count) return cached;
@@ -557,6 +652,7 @@
 
         // true = existe (cache atualizado) | false = API confirmou que não existe | null = não deu pra saber
         async function tagExists(tagName) {
+            await need([toKey(tagName)]);
             const r = await fetchRow(tagName);
             if (!r.ok) return null;
             if (!r.row) return false;
@@ -603,6 +699,7 @@
         function fetchCountsBatch(tags, force = false, onProgress) {
             return queueBatch(async () => {
                 await ready();          // never ask the site for what the cache file (still loading) already has
+                await need(tags.filter(Boolean).map(t => t.toLowerCase()));
                 if (!(await siteUp())) return { fetched: 0, offline: true };
                 const now = Date.now();
                 const toFetch = tags.filter(t => {
@@ -630,8 +727,9 @@
                             // limit = tamanho do lote (sem ele o Danbooru devolve só 20).
                             const res = await fetch(`https://${host()}/tags.json?search[name_comma]=${query}&limit=${chunk.length}`);
                             if (res.ok) {
-                                const found = new Map();
-                                tagsArray(await res.json()).forEach(row => {
+                                const found = new Map(), rows = tagsArray(await res.json());
+                                await need(rows.map(row => toKey(row.name)));
+                                rows.forEach(row => {
                                     const key = toKey(row.name);
                                     found.set(key, parseInt(row.post_count) || 0);
                                     put(key, rowPatch(row, now));
@@ -726,6 +824,7 @@
         function fetchWikiBatch(tags, force = false, onEachTag, onProgress) {
             return queueBatch(async () => {
                 await ready();
+                await need(tags.filter(Boolean).map(t => t.toLowerCase()));
                 if (storeOn()) { try { await window.WikiFull.load(); } catch (e) {} }
                 if (!(await siteUp())) return { fetched: 0, found: 0, offline: true };
                 const now = Date.now();
@@ -811,9 +910,9 @@
                     if (!k || k.startsWith('nl:') || visited.has(k)) return;
                     visited.add(k); q.push({ k, d: 0, seed: true });
                 });
-                const fullOf = (k) => {
+                const fullOf = async (k) => {
                     const e = window.WikiFull && window.WikiFull.get(cfg.id, k);
-                    return e && e.full ? e.text : null;
+                    return e && e.full ? window.WikiFull.text(cfg.id, k, () => q.slice(0, 600).map(x => x.k)) : null;
                 };
                 let done = 0, requests = 0, added = 0;
                 const now = Date.now();
@@ -821,6 +920,7 @@
                     if (cancelled()) break;
                     const { k, d, seed } = q.shift();
                     let body = null, requested = false;
+                    if (sql && !asked.has(k)) await need([k].concat(q.slice(0, 1000).map(x => x.k)));
                     const c = cache()[k];
                     if (seed) {
                         const needs = !isUnknown(k) && (!c || !c.wikiChecked || (storeOn() && c.hasWikiInfo && textMissing(k)) || (now - (c.wikiTs || 0)) > TTL.wiki);
@@ -834,11 +934,11 @@
                             requested = true;
                             if (w.ok) applyWiki(k, w, now);
                             body = w.full || null;
-                        } else body = fullOf(k);
+                        } else body = await fullOf(k);
                     } else if (isUnknown(k)) {
                         body = null;
                     } else if (c && c.wikiChecked && !(storeOn() && c.hasWikiInfo && textMissing(k))) {
-                        body = fullOf(k);   // already saved: nothing to download, just follow its links
+                        body = await fullOf(k);   // already saved: nothing to download, just follow its links
                     } else if (added < maxNew) {
                         limitSeen = null;
                         await lookupSingleTag(k);
@@ -873,6 +973,7 @@
             const tag = toApi(rawTag);
             const key = toKey(rawTag);
             const now = Date.now();
+            await need([key]);
 
             if (isUnknown(key)) {
                 // A lista de unknown pode estar errada — confirma ao vivo antes.
@@ -955,8 +1056,20 @@
             };
             // most used first: the first `limit` hits are already the answer, no need to look at the rest
             for (let i = 0, hits = 0, ks = ix.keys; i < ks.length && hits < limit; i++) if (consider(ks[i])) hits++;
+            if (sql) {
+                let rows = [];
+                try { rows = await window.BooruSql.post('search', { site: cfg.id, text: queryLower, limit: limit + 10 }); }   // a few more: the ones marked unknown are left out
+                catch (e) { await goFull(); return searchTagMatches(query, limit, opts); }
+                for (const [name, count, category, aliasTo, isDeprecated] of rows) {
+                    if (seenLocal.has(name) || gone.has(name)) continue;
+                    if (store[name]) { consider(name); continue; }        // the entry in memory may be newer
+                    if (isUnknown(name)) continue;
+                    seenLocal.add(name);
+                    localResults.push({ name, post_count: count, category, isAlias: !!aliasTo, aliasTo, isDeprecated });
+                }
+            }
             ix.extra.forEach(consider);                          // tags added after the index was built
-            localResults.sort((a, b) => b.post_count - a.post_count);
+            localResults.sort((a, b) => b.post_count - a.post_count || a.isAlias - b.isAlias);   // same count: the real tag before its aliases
 
             // opts.localOnly: instant answer from the cache (file), no network. The caller then runs
             // the normal search in the background to complete the list with tags the cache doesn't know yet.
@@ -983,6 +1096,7 @@
             } catch (e) {}
             if (directOk) searchMemo.set(queryLower, now);
 
+            if (sql) await need([...directRaw.map(t => toKey(t.name)), ...[...aliasMap.keys()].map(toKey)]);
             const results = [...localResults];
             const seen = new Set(localResults.map(r => r.name));
             const pushAlias = async (key, consequent) => {
@@ -1079,6 +1193,7 @@
                 let needsSync = false;
                 if (window.BooruSync) window.BooruSync.register(cfg.localFile, async () => {   // worker saved newer tags while this page was open
                     await ready();
+                    if (sql) { const ks = [...asked.keys()]; asked.clear(); if (await need(ks)) announce(); return; }
                     let n = 0;
                     await readCacheFile(disk => {
                         const mem = cache();
@@ -1090,6 +1205,21 @@
                     if (n) keepIndex();
                 });
                 await window.loadUnknownTags();
+                const oldStore = typeof window.getSetting === 'function' ? await window.getSetting(cfg.settingKey, null) : null;
+                if (!(oldStore && Object.keys(oldStore).length) && window.BooruSql && await window.BooruSql.ready()) {
+                    startSql();
+                    const learned = {};
+                    // what the pages learned and was not imported yet (local/page_pending.jsonl)
+                    if (window.BooruPending) (await window.BooruPending.load()).forEach(r => {
+                        if (r.s !== cfg.id || !r.k) return;
+                        if (r.o === 'c' && r.e) { gone.delete(r.k); const m = store[r.k]; if (!m || ownStamp(r.e) >= ownStamp(m)) { store[r.k] = learned[r.k] = r.e; snap.set(r.k, r.e); } }
+                        else if (r.o === 'cx') { gone.add(r.k); delete store[r.k]; snap.delete(r.k); }
+                    });
+                    searchIndex(); Object.keys(learned).forEach(indexAdd);
+                    bump();
+                    await migrateLegacyUnknown();
+                    return;
+                }
                 const mem = cache();
                 const saved = new Map();   // what is already saved: only what differs from it is sent later
                 // an entry learned while the file was still loading only gives way to a newer one
@@ -1147,6 +1277,7 @@
            local/wiki_full.json (as a short entry, unless a text is already there) and drop it from the cache. */
         async function migrateDescriptions() {
             if (!useFile()) return { moved: 0, cleaned: 0, ok: false };
+            await goFull();                                // Fill wiki goes over every saved tag (the list is made right after this)
             try { await window.WikiFull.load(); } catch (e) {}
             if (!window.WikiFull.ready()) return { moved: 0, cleaned: 0, ok: false };   // file unreadable: do not touch anything
             let moved = 0, cleaned = 0;
@@ -1199,6 +1330,7 @@
                 if (!res.ok) return { ok: false, status: res.status };
                 const rows = tagsArray(await res.json());
                 const now = Date.now();
+                await need(rows.filter(r => r && r.name).map(r => toKey(r.name)));
                 let added = 0;
                 for (const row of rows) {
                     if (!row || !row.name || !(parseInt(row.post_count) > 0)) continue;
@@ -1214,7 +1346,7 @@
         }
 
         const client = {
-            id: cfg.id, label: cfg.label, host, cache, bump,
+            id: cfg.id, label: cfg.label, host, cache, bump, need, usesSql: () => sql,
             isUnknown, markUnknown, unmarkUnknown,
             getCachedTag, resolveAlias, fetchSingleTagInfo, tagExists,
             fetchCountsBatch, fetchWikiBatch, wikiRecursive, fullTextTags, extractWikiLinks, lookupSingleTag, searchTagMatches, saveWikiFull, migrateDescriptions, wikiFillList, missingInfo, crawlPage, isBusy: () => queued > 0,

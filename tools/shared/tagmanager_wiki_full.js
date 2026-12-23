@@ -10,7 +10,10 @@
    File format: { "danbooru": { "long hair": { "t": "<wiki text>", "ts": 1700000000000 } },
                   "e621":     { ... } }
 
-   window.WikiFull.get(site, tag)        -> { text, ts } | null
+   With the SQL copy built (index > gear, tools/server/booru_sql.py) only the LIST of saved texts is loaded; a text is
+   read when it is needed: await ensure(site, tag) before get(), or await text(site, tag, next) for many of them.
+
+   window.WikiFull.get(site, tag)        -> { text, ts } | null   (text is null while it was not read from the SQL copy)
    window.WikiFull.has(site, tag)        -> boolean
    window.WikiFull.set(site, tag, text)  -> saves (debounced write)
    window.WikiFull.remove(site, tag)
@@ -102,6 +105,25 @@
     };
 })();
 
+/* SQL copy of the databases (optional, tools/server/booru_sql.py): ready() is asked once per page. */
+(function () {
+    if (window.BooruSql) return;
+    const isLocal = ['localhost', '127.0.0.1', '[::1]', '::1'].includes(window.location.hostname) && window.location.protocol !== 'file:';
+    const check = async () => {
+        if (!isLocal) return false;
+        try { const r = await fetch('/api/sql/status', { cache: 'no-store' }); return r.ok && (await r.json()).state === 'ready'; } catch (e) { return false; }
+    };
+    let first = null;
+    window.BooruSql = {
+        ready: again => again ? check() : (first || (first = check())),
+        async post(what, body) {
+            const r = await fetch('/api/sql/' + what, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+            if (!r.ok) throw new Error('HTTP ' + r.status);
+            return r.json();
+        }
+    };
+})();
+
 (function () {
     if (window.BooruPending) return;
     const isLocal = () => (typeof window.MAT_IS_LOCAL === 'boolean') ? window.MAT_IS_LOCAL
@@ -179,6 +201,29 @@
     let dirty = false;
     const snap = {};             // site -> Map(tag -> entry already saved): only what differs is sent
 
+    /* SQL copy: entries come without their text: { ts, m, b: broken summary, n: 1 = text not read yet }. An entry with `n` is
+       never sent to the server, so a missing text can not replace a saved one. */
+    let sql = false, sqlOff = false;
+    const PER_INDEX = 8000;
+    const stubs = json => {                                                             // runs in the worker
+        const out = {};
+        ['danbooru', 'e621'].forEach(s => {
+            const o = out[s] = {};
+            (json[s] || []).forEach(r => { const e = o[r[0]] = { ts: r[1], n: 1 }; if (r[2] & 1) e.m = 's'; if (r[2] & 2) e.b = 1; });
+        });
+        return out;
+    };
+    const sqlReady = async again => !sqlOff && window.BooruSql.ready(again);
+    const sqlTexts = (site, keys) => window.BooruSql.post('wiki_texts', { site, keys });
+    /* The SQL copy went away while the page was open (removed in the index): read the JSON file, as without it. */
+    async function leaveSql() {
+        if (!sql) return loadPromise;
+        sql = false; sqlOff = true; loadOk = false; loadPromise = null; ahead.clear();
+        SITES.forEach(s => { for (const k in data[s]) if (data[s][k].n) delete data[s][k]; });
+        return load();
+    }
+    const ahead = new Map();     // "site|tag" -> text read in advance by text()
+
     const bySite = json => ({ danbooru: json && json.danbooru, e621: json && json.e621 });   // runs in the worker
 
     async function load() {
@@ -187,11 +232,19 @@
         loadPromise = (async () => {
             try {
                 const disk = {}, saved = {};
-                SITES.forEach(s => { disk[s] = {}; saved[s] = new Map(); });
-                const res = await window.MATBigJson('/' + FILE + '?t=' + Date.now(), { prepare: bySite, perBlock: 1000 }, (part, s) => {
+                const clear = () => SITES.forEach(s => { disk[s] = {}; saved[s] = new Map(); });
+                const take = (part, s) => {
                     if (!disk[s]) return;
                     for (const k in part) { disk[s][k] = part[k]; saved[s].set(k, part[k]); }
-                });
+                };
+                clear();
+                let res = null;
+                if (await sqlReady()) {
+                    try { res = await window.MATBigJson('/api/sql/wiki_index', { prepare: stubs, perBlock: PER_INDEX }, take); } catch (e) {}
+                    sql = !!(res && res.ok);
+                    if (!sql) { res = null; clear(); }
+                }
+                if (!res) res = await window.MATBigJson('/' + FILE + '?t=' + Date.now(), { prepare: bySite, perBlock: 1000 }, take);
                 if (res.ok || res.status === 404) {                              // 404 = no file yet: nothing to lose
                     // texts learned before the import (local/page_pending.jsonl) are applied on top of the file
                     const pending = window.BooruPending ? await window.BooruPending.load() : [];
@@ -222,12 +275,13 @@
             const recs = [];
             SITES.forEach(s => {
                 const m = snap[s] || (snap[s] = new Map()), d = data[s];
-                for (const k in d) if (m.get(k) !== d[k]) { recs.push({ s, o: 'w', k, e: d[k] }); m.set(k, d[k]); }
+                for (const k in d) if (m.get(k) !== d[k] && !d[k].n) { recs.push({ s, o: 'w', k, e: d[k] }); m.set(k, d[k]); }
                 for (const k of m.keys()) if (!(k in d)) { recs.push({ s, o: 'wx', k }); m.delete(k); }
             });
             window.BooruPending.add(recs, unload);
             return;
         }
+        if (sql) return;   // the texts are not all in memory: the whole file can not be written from here
         const serialize = () => {
             try { return JSON.stringify({ file: FILE, data }); }
             catch (e) { console.warn('[WikiFull] Could not serialize', FILE, e); return null; }   // e.g. string too long: keep running
@@ -276,13 +330,16 @@
     /* Summaries saved by the old cleaner lost the linked words ("Common settings are ] or ]."). They count as
        missing, so the next read / scan / Fill wiki downloads them again with the new cleaner. */
     function brokenSummary(e) {
+        if (e && e.n) return !!e.b;
         return e && e.m === 's' && /(^|[\s(])\](?=[\s.,;:!?)]|$)|\[\s*\]/.test(String(e.t || ''));
     }
 
     /* The server's auto-fill may have saved new texts since this page loaded the file: take what is missing here (or newer),
        never replace a full text by a short one, never remove anything. */
     async function pullFromDisk() {
-        await window.MATBigJson('/' + FILE + '?t=' + Date.now(), { prepare: bySite, perBlock: 1000 }, (disk, s) => {
+        if (sql && !(await sqlReady(true))) return leaveSql();
+        const from = sql ? '/api/sql/wiki_index' : '/' + FILE + '?t=' + Date.now();
+        await window.MATBigJson(from, sql ? { prepare: stubs, perBlock: PER_INDEX } : { prepare: bySite, perBlock: 1000 }, (disk, s) => {
             const mem = data[s];
             if (!mem) return;
             Object.keys(disk).forEach(k => {
@@ -298,13 +355,48 @@
         pullFromDisk,
         flushNow() { flush(false); },
         ready() { return loadOk; },
+        /* Where the saved texts are being read from (color of the "offline" badges: green = SQL, yellow = JSON) */
+        source() { return sql ? 'sql' : 'json'; },
         /* Wiki save mode (window.danbooruWikiMode): 'off' | 'short' (800 chars, default) | 'full' */
         mode() { return ['off', 'short', 'full'].includes(window.danbooruWikiMode) ? window.danbooruWikiMode : 'short'; },
+        /* Reads the text from the SQL copy when it is not in memory yet: call it before get() to show a wiki. */
+        async ensure(site, tag) {
+            const k = norm(tag), e = data[site] && data[site][k];
+            if (!e || !e.n) return;
+            try {
+                const t = (await sqlTexts(site, [k]))[k];
+                if (data[site][k] !== e || !t) return;
+                const full = { t, ts: e.ts };
+                if (e.m) full.m = e.m;
+                data[site][k] = full;
+                if (snap[site]) snap[site].set(k, full);
+            } catch (err) { await leaveSql(); }
+        },
+        /* Text of one tag without keeping it in memory. next = () => tags that will be asked after it (read together). */
+        async text(site, tag, next) {
+            const k = norm(tag);
+            let e = data[site] && data[site][k];
+            if (e && e.n) {
+                const id = x => site + '|' + x;
+                if (!ahead.has(id(k))) {
+                    const keys = [k];
+                    for (const x of (next ? next() : [])) { const n = norm(x); if (keys.length >= 300) break; if (n !== k && data[site][n] && data[site][n].n) keys.push(n); }
+                    try {
+                        const got = await sqlTexts(site, keys);
+                        ahead.clear();
+                        keys.forEach(x => ahead.set(id(x), got[x] || null));
+                    } catch (err) { await leaveSql(); }
+                }
+                e = data[site][k];
+                if (e && e.n) return ahead.get(id(k)) || null;
+            }
+            return e ? e.t : null;
+        },
         /* { text, ts, full } — full=false means the 800-char summary (entries without "m" are full texts from the first version) */
         get(site, tag) {
             const e = data[site] && data[site][norm(tag)];
             // old summary with "are ]": still shown (offline), but counts as missing for scans and is replaced when the site answers
-            return e ? { text: e.t, ts: e.ts, full: e.m !== 's', broken: brokenSummary(e) } : null;
+            return e ? { text: e.n ? null : e.t, ts: e.ts, full: e.m !== 's', broken: brokenSummary(e) } : null;
         },
         /* needFull: only counts if the saved text is the complete one */
         has(site, tag, needFull) {

@@ -177,6 +177,10 @@ window.fetchBooruSuggestions = async function (val, perSource, opts) {
     // opts.localOnly = só o cache (arquivos), sem rede; senão a busca completa (cache + sites).
     const [dbRaw, e6Raw] = await Promise.all([askDb(opts), askE6(opts)]);
 
+    // SQL copy: the colors and icons below read the cache of both sites for each of these tags
+    const names = (dbRaw || []).concat(e6Raw || []).map(t => String(t.name || '').replace(/_/g, ' ').toLowerCase());
+    await Promise.all([window.danbooruClient, useE6 && window.e621Client].map(c => c && c.need ? c.need(names) : null));
+
     const dbList = [];
     const dbKeys = new Set();
     (dbRaw || []).forEach(t => {

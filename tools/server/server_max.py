@@ -8,6 +8,7 @@ What it does by itself (settings: local/server_config.json, created on the first
     at once and the server does not re-encode the data (it used to freeze every other request for seconds);
   - Danbooru / e621 auto-fill: tools/server/booru_autofill.py runs as a separate process and keeps filling the caches
     (missing counts / wiki texts, then new tags of each site's catalog) while no page that uses those files is being used;
+  - optional SQL copy of the databases for fast reading: tools/server/booru_sql.py (button of the index), updated by each import;
   - "Check update" of the index: tools/server/updater.py compares this folder with GitHub, updates it and restarts the server.
 """
 import atexit, heapq, http.server, json, os, re, shutil, stat, subprocess, sys, threading, time, webbrowser
@@ -499,6 +500,10 @@ class CacheWriter:
                     self._writing.discard(target)
                     self._cv.notify_all()
 
+    def busy(self):
+        with self._cv:
+            return bool(self._pending or self._writing)
+
     def wait(self, target=None, timeout=30):
         """Blocks until the pending write of `target` (or of everything) is on disk."""
         end = time.time() + timeout
@@ -843,6 +848,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             except (BrokenPipeError, ConnectionError):
                 pass
             return
+        if route.startswith('/api/sql/'):
+            return self._sql_get(route)
         if route == '/api/server_status':
             return self._reply(200, json.dumps(server_status(), ensure_ascii=False).encode('utf-8'))
         if route == '/api/update_check':
@@ -1132,6 +1139,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 return self._reply(200, json.dumps(r).encode('utf-8'))
             if AUTOFILL.get('merging'):
                 return self._reply(409, b'{"status": "error", "message": "The downloads are being imported. Try again in a moment."}')
+            if SQL['busy']:
+                return self._reply(409, b'{"status": "error", "message": "The SQL database is being built. Try again in a moment."}')
             presence_state()                                       # drops pages that stopped pinging
             if _pages:
                 return self._reply(409, b'{"status": "error", "message": "Close the tool tabs first, then update."}')
@@ -1142,6 +1151,53 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             threading.Timer(0.5, httpd.shutdown).start()           # after this answer was sent: the main thread saves and restarts
         except Exception as e:
             log('FAILED', 'Update: {}'.format(e))
+            self._reply(500, json.dumps({'status': 'error', 'message': str(e)}).encode('utf-8'))
+
+    def _sql_get(self, route):
+        """status | wiki_index. The pages read the JSON file when the state is not 'ready'."""
+        try:
+            import booru_sql
+            if route == '/api/sql/status':
+                return self._reply(200, json.dumps(sql_status()).encode('utf-8'))
+            if route == '/api/sql/wiki_index':
+                if sql_status()['state'] != 'ready':
+                    return self._reply(409, b'{"status": "error", "message": "not ready"}')
+                return self._reply(200, json.dumps(booru_sql.wiki_index(LOCAL_DIR), ensure_ascii=False, separators=(',', ':')).encode('utf-8'))
+            return self._reply(404, b'{"status": "error"}')
+        except Exception as e:
+            log('FAILED', 'SQL database: {}'.format(e))
+            self._reply(500, json.dumps({'status': 'error', 'message': str(e)}).encode('utf-8'))
+
+    def _sql_post(self, route):
+        """build | remove (index) and tags | wiki_texts {site, keys} | search {site, text, limit} (pages)."""
+        try:
+            import booru_sql
+            data = self._read_json()
+            if route in ('/api/sql/tags', '/api/sql/wiki_texts', '/api/sql/search'):
+                if not (booru_sql.info(LOCAL_DIR) or {}).get('built'):
+                    return self._reply(409, b'{"status": "error", "message": "not built"}')
+                if data.get('site') not in booru_sql.SITES:
+                    return self._reply(400, b'{"status": "error", "message": "unknown site"}')
+                if route == '/api/sql/search':
+                    out = booru_sql.search(LOCAL_DIR, data['site'], str(data.get('text') or ''), max(1, min(200, int(data.get('limit') or 10))))
+                else:
+                    keys = [k for k in (data.get('keys') or [])[:5000] if isinstance(k, str)]
+                    out = (booru_sql.tags if route == '/api/sql/tags' else booru_sql.wiki_texts)(LOCAL_DIR, data['site'], keys)
+                return self._reply(200, json.dumps(out, separators=(',', ':')).encode('utf-8'))
+            if SQL['busy'] or AUTOFILL.get('merging'):
+                return self._reply(409, b'{"status": "error", "message": "The databases are busy. Try again in a moment."}')
+            if route == '/api/sql/build':
+                log('INFO', 'Building the SQL database from the JSON files...')
+                sql_start(create=True)
+                return self._reply(200, b'{"status": "success"}')
+            if route == '/api/sql/remove':
+                booru_sql.remove(LOCAL_DIR)
+                SQL['error'] = ''
+                log('OK', 'SQL database removed: the tools read the JSON files')
+                return self._reply(200, b'{"status": "success"}')
+            return self._reply(404, b'{"status": "error"}')
+        except Exception as e:
+            log('FAILED', 'SQL database: {}'.format(e))
             self._reply(500, json.dumps({'status': 'error', 'message': str(e)}).encode('utf-8'))
 
     def _client_log(self):
@@ -1201,6 +1257,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return self._presence_post()
         if route == '/api/booru_pending':
             return self._pending_post()
+        if route.startswith('/api/sql/'):
+            return self._sql_post(route)
         if route == '/api/update_apply':
             return self._update('apply')
         if route == '/api/autofill_control':
@@ -1211,6 +1269,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 if data.get('action') == 'import':
                     if AUTOFILL.get('merging'):
                         return self._reply(409, b'{"status": "error", "message": "An import is already running."}')
+                    if SQL['busy']:
+                        return self._reply(409, b'{"status": "error", "message": "The SQL database is being built. Try again in a moment."}')
                     presence_state()                               # drops pages that stopped pinging
                     if _pages:
                         return self._reply(409, b'{"status": "error", "message": "Close the tool tabs first, then import."}')
@@ -1584,6 +1644,60 @@ def bind_server():
         log('ERROR', 'The port is still busy (the process may need administrator rights to close). Run this as administrator, or choose P.')
 
 
+# ---------------------------------------------------------------- SQL copy of the databases (optional, tools/server/booru_sql.py)
+SQL = {'busy': False, 'error': '', 'failed_sig': None, 'proc': None}
+_sql_lock = threading.Lock()
+
+
+def sql_start(create=False):
+    """Builds / updates the SQL file in a separate process. create=False: only when the file already exists (the user built it once)."""
+    import booru_sql
+    with _sql_lock:
+        if SQL['busy'] or AUTOFILL.get('merging'):
+            return False
+        now = booru_sql.info(LOCAL_DIR)
+        if not create and (now is None or now['ready'] or SQL['failed_sig'] == booru_sql.signature(LOCAL_DIR)):
+            return False
+        SQL.update(busy=True, error='')
+    threading.Thread(target=_sql_job, name='sql-build', daemon=True).start()
+    return True
+
+
+def _sql_job():
+    t0, out, code = time.time(), '', 1
+    try:
+        import booru_sql
+        script = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'booru_sql.py')
+        sig = booru_sql.signature(LOCAL_DIR)
+        SQL['proc'] = p = subprocess.Popen([sys.executable, '-u', script, '--root', ROOT], cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        out = p.communicate()[0].decode('utf-8', 'replace').strip()
+        code = p.returncode
+        SQL['failed_sig'] = sig if code else None             # the same JSON is not tried again and again by itself
+    except Exception as e:
+        out = str(e)
+    last = (out.splitlines() or ['unknown error'])[-1]
+    SQL.update(busy=False, proc=None, error=last if code else '')
+    if code:
+        log('FAILED', 'SQL database: {} (the tools keep reading the JSON files)'.format(last))
+    else:
+        log('OK', 'SQL database {} ({:.1f} s)'.format(last, time.time() - t0))
+
+
+def sql_status():
+    """state: off (never built) | building | ready | stale (does not match the JSON: the pages read the JSON)."""
+    import booru_sql
+    i = booru_sql.info(LOCAL_DIR)
+    if i and not i['ready'] and not SQL['busy'] and not WRITER.busy():
+        sql_start()                                           # the JSON was changed by something else (or the file is of an older version): build it again
+    size = 0
+    try:
+        size = os.path.getsize(booru_sql.db_path(LOCAL_DIR))
+    except OSError:
+        pass
+    state = 'ready' if i and i['ready'] else 'building' if SQL['busy'] else 'stale' if i else 'off'
+    return {'state': state, 'busy': SQL['busy'], 'error': SQL['error'], 'tags': (i or {}).get('tags', 0), 'rows': (i or {}).get('rows', 0), 'built': (i or {}).get('built', 0), 'size': size}
+
+
 WARMUP = {'state': 'off', 'detail': {}}
 AUTOFILL = {'proc': None}
 RESTART = {'due': False}               # set by the update button: leave with RESTART_CODE, the .bat starts the new version
@@ -1676,6 +1790,10 @@ def merge_fill():
         log('FAILED', 'Could not import the auto-fill downloads: {}'.format(e))
     finally:
         AUTOFILL['merging'] = False
+        try:
+            sql_start()                                       # only when the user built the SQL copy and the import could not update it
+        except Exception as e:
+            log('FAILED', 'SQL database: {}'.format(e))
         start_autofill()
 
 
@@ -1728,7 +1846,7 @@ def server_status():
         pass
     p = AUTOFILL.get('proc')
     return {'pid': os.getpid(), 'warmup': WARMUP, 'presence': presence_state(),
-            'autofill': {'running': bool(p and p.poll() is None), 'state': state, 'schedule': sched}, 'queue': booru_queue_status(), 'fill_pending': fill_pending(), 'merging': bool(AUTOFILL.get('merging')), 'tools_installed': tools_installed(),
+            'autofill': {'running': bool(p and p.poll() is None), 'state': state, 'schedule': sched}, 'queue': booru_queue_status(), 'fill_pending': fill_pending(), 'merging': bool(AUTOFILL.get('merging')), 'sql': sql_status(), 'tools_installed': tools_installed(),
             'config': {k: v for k, v in CONFIG.items() if not k.startswith('_')}}
 
 
@@ -1746,6 +1864,8 @@ threading.Timer(0.5, open_browser).start()
 def shut_down():
     log('INFO', 'Stopping (saving pending files)...')
     stop_autofill()
+    if SQL['proc']:
+        SQL['proc'].terminate()                        # the file in use is not damaged: a build / an update is all or nothing
     WRITER.wait(timeout=30)
     try:
         httpd.server_close()                           # frees the port before a restart
