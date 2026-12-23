@@ -631,11 +631,12 @@ function _setSavedFolderButtons(isSaved) {
 
 window.loadTemporaryFolder = async function() {
     try {
-        const dh = await window.showDirectoryPicker({ mode: 'readwrite' });
+        // Dataset mode: the picker opens where the last dataset was picked
+        const dh = await window.showDirectoryPicker(window.tmDatasetMode ? { id: 'tm-dataset', mode: 'readwrite' } : { mode: 'readwrite' });
         window.rootHandle = dh;
         // Match by the folder itself (isSameEntry), not by its name — two
         // different folders called "images" are two different entries.
-        const savedKey = typeof window.findSavedHandleKey === 'function' ? await window.findSavedHandleKey(dh) : null;
+        const savedKey = !window.tmDatasetMode && typeof window.findSavedHandleKey === 'function' ? await window.findSavedHandleKey(dh) : null;
         window.rootHandleKey = savedKey;
         document.getElementById('dir-list').value = savedKey || "";
         _setSavedFolderButtons(!!savedKey);
@@ -1004,6 +1005,16 @@ window.detectFormat = function(text) {
     return 'tags';
 }
 
+// "1girl, solo, She stands in the rain, looking up." -> ['1girl', 'solo']
+function _leadingTags(text) {
+    const parts = text.split(',').map(p => p.trim());
+    const at = parts.findIndex(p => {
+        const words = p.split(/\s+/).length;
+        return words >= 7 || (words >= 3 && /^[A-Z]/.test(p)) || /[.!?](\s|$)/.test(p);
+    });
+    return at > 0 ? parts.slice(0, at) : [];
+}
+
 window.processSingleImage = async function(entry, parentHandle, configNeedsSave) {
     const file = await entry.getFile();
     const baseName = entry.name.substring(0, entry.name.lastIndexOf('.'));
@@ -1044,8 +1055,12 @@ window.processSingleImage = async function(entry, parentHandle, configNeedsSave)
         (!cfg && !content.includes('NL:') && window.detectFormat(content) === 'nl')
     );
     if (legacyNL) {
-        content = content.replace(/\s*[\r\n]+\s*/g, ' ').replace(/,/g, '，').trim();
-        datasetConfig.manualNLRules[content] = 'nl';
+        const flat = content.replace(/\s*[\r\n]+\s*/g, ' ').trim();
+        // Dataset mode: the config that says where the NL starts may be out of reach, so the tags before the first sentence stay tags
+        const lead = window.tmDatasetMode ? _leadingTags(flat) : [];
+        const nl = (lead.length ? flat.split(',').slice(lead.length).join(',') : flat).replace(/,/g, '，').trim();
+        content = lead.concat(nl).join(', ');
+        datasetConfig.manualNLRules[nl] = 'nl';
     }
     if (!cfg) configNeedsSave = true;
 
@@ -1057,7 +1072,7 @@ window.processSingleImage = async function(entry, parentHandle, configNeedsSave)
     if (content.trim()) content.split(',').forEach(t => { if (t.trim()) masterTagSet.add(t.trim()); });
 
     const isHidden = window.hiddenImagesStore.has(baseName);
-    imageFiles.push({ handle: entry, parentDirHandle: parentHandle, name: entry.name, baseName: baseName, url: URL.createObjectURL(file), content: content, type: type, hasFile: hasFile, ext: ext, pendingAdd: (pendingTagsStore[baseName] || []).slice(), hidden: isHidden, dirty: legacyNL || nlResave, _nlResave: nlResave, _nlRecovered: nlRes ? nlRes.recovered.length : 0, _nlLost: nlRes ? nlRes.lost : [] });
+    imageFiles.push({ handle: entry, parentDirHandle: parentHandle, name: entry.name, baseName: baseName, url: URL.createObjectURL(file), content: content, type: type, hasFile: hasFile, ext: ext, pendingAdd: (pendingTagsStore[baseName] || []).slice(), hidden: isHidden, dirty: window.tmDatasetMode ? legacyMarkers : (legacyNL || nlResave), _nlResave: nlResave, _nlRecovered: nlRes ? nlRes.recovered.length : 0, _nlLost: nlRes ? nlRes.lost : [] });
     return configNeedsSave;
 }
 

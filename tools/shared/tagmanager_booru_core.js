@@ -1072,7 +1072,7 @@
         const stampOf = e => Math.max(e.ts || 0, e.wikiTs || 0, e.aliasTs || 0);
         let bootP = null;
         const boot = () => bootP || (bootP = doBoot());
-        const ready = () => bootP ? bootP.catch(() => {}) : Promise.resolve();
+        const ready = () => bootP ? bootP.catch(() => {}) : (window.MATBootGate ? window.MATBootGate.then(boot).catch(() => {}) : Promise.resolve());
         async function doBoot() {
             if (isLocalHost()) {
                 window[cfg.localModeVar] = true;
@@ -1220,7 +1220,7 @@
             fetchCountsBatch, fetchWikiBatch, wikiRecursive, fullTextTags, extractWikiLinks, lookupSingleTag, searchTagMatches, saveWikiFull, migrateDescriptions, wikiFillList, missingInfo, crawlPage, isBusy: () => queued > 0,
             persist, schedulePersist, flushPersist, boot, ready
         };
-        if (cfg.autoBoot !== false) window.addEventListener('DOMContentLoaded', () => boot());
+        if (cfg.autoBoot !== false) window.addEventListener('DOMContentLoaded', () => window.MATBootGate ? window.MATBootGate.then(boot) : boot());   // MATBootGate: Tag Manager's Dataset mode waits for the first click
         return client;
     };
 })();

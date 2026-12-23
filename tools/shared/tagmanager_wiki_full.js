@@ -334,7 +334,8 @@
     };
 
     if (isLocal()) {
-        if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => load());
-        else load();
+        const start = () => window.MATBootGate ? window.MATBootGate.then(load) : load();   // Tag Manager's Dataset mode: waits for the first click
+        if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start);
+        else start();
     }
 })();

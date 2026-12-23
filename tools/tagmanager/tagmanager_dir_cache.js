@@ -33,14 +33,14 @@
     /* Saved subfolders of dir as Map(name -> null), or null when unknown. The disk is not touched: the handle of a
        folder is only asked for when it is opened (loadSubDir), and the disk listing replaces this list right after. */
     async function get(root, dir) {
-        if (!root || !dir) return null;
+        if (!root || !dir || window.tmDatasetMode) return null;
         const t = await tree(root), names = t.folders[await relOf(root, dir)];
         if (!names) return null;
         return new Map(names.map(n => [n, null]));
     }
 
     async function set(root, dir, subdirs) {
-        if (!root || !dir) return;
+        if (!root || !dir || window.tmDatasetMode) return;
         try {
             const t = await tree(root), rel = await relOf(root, dir), names = Array.from(subdirs.keys()).sort();
             if (JSON.stringify(t.folders[rel]) === JSON.stringify(names)) return;

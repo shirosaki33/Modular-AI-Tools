@@ -36,6 +36,10 @@
         #btn-last-dataset { display:none; background:#1a2a3c; color:#8fd0ff; border:1px solid #2a5a8c; }
         #btn-last-dataset:hover { color:#fff; border-color:#4db8ff; }
         #btn-goto-folder { display:none; white-space:nowrap; background:#0d1f2a; color:#66ccff; border:1px solid #144a63; }
+        /* Dataset mode: no saved directories, only 📁 Load Folder + the name of the open folder */
+        #dm-folder-name { display:none; }
+        body.tm-dataset-mode #dir-list, body.tm-dataset-mode #btn-save-folder, body.tm-dataset-mode #btn-remove, body.tm-dataset-mode #btn-last-dataset { display:none !important; }
+        body.tm-dataset-mode #dm-folder-name { display:inline-block; max-width:220px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:#8fd0ff; font-size:12px; }
         #btn-goto-folder:hover { color:#fff; border-color:#66ccff; }
     `;
     document.head.appendChild(st);
@@ -172,7 +176,7 @@
     async function rememberLastDataset() {
         try {
             const root = window.rootHandle;
-            if (!root) return;
+            if (!root || window.tmDatasetMode) return;
             const path = typeof window.tmCurrentFolderPath === 'function' ? window.tmCurrentFolderPath() : [];
             // a folder with images only (just browsing does not count), kept in memory until a real save or the page closes
             if (!(window.imageFiles || (typeof imageFiles !== 'undefined' ? imageFiles : [])).length) return;
@@ -189,6 +193,7 @@
 
     async function loadLastDataset() {
         try {
+            if (window.tmDatasetModeReady && await window.tmDatasetModeReady) return;
             if (typeof window.getRawHandle !== 'function' || typeof window.getSetting !== 'function') return;
             const root = await window.getRawHandle(LAST_ROOT_KEY);
             if (!root || root.kind !== 'directory') return;
@@ -232,6 +237,12 @@
             dirList.insertAdjacentElement('afterend', l);
             paintLast();
         }
+        if (dirList && !document.getElementById('dm-folder-name')) {
+            const n = document.createElement('span');
+            n.id = 'dm-folder-name';
+            dirList.insertAdjacentElement('afterend', n);
+            paintGoto();
+        }
         const refresh = document.getElementById('btn-refresh');
         if (refresh && !document.getElementById('btn-prev-dataset')) {
             const b = document.createElement('button');
@@ -255,6 +266,12 @@
     function paintGoto() {
         const g = document.getElementById('btn-goto-folder');
         if (g) g.style.display = (isLocal() && window.rootHandle) ? 'inline-block' : 'none';
+        const n = document.getElementById('dm-folder-name');
+        if (n && window.tmDatasetMode) {
+            const t = window.rootHandle ? `🎯 ${window.rootHandle.name}` : '🎯 Dataset mode';
+            if (n.textContent !== t) n.textContent = t;
+            n.title = 'Dataset mode: no saved directories and no config files are created. Turn it off in ⚙️ › 📂 Folders.';
+        }
     }
 
     /* ---------- ⚙️ Folder depth ---------- */
@@ -276,11 +293,20 @@
         grp.style.cssText = 'display:flex; flex-direction:column; gap:6px;';
         grp.innerHTML = `
             <div class="settings-group-label">📂 Folders</div>
+            <label title="ON: 📁 Load Folder goes straight to a dataset and you start editing.&#10;• The Saved directories list, + Add to List, Remove and ⏪ Last are hidden (the list is kept and comes back when you turn this off).&#10;• No config file is created or changed. Configs that already exist are only read when possible.&#10;• Favorites, image order, color groups, hidden images, ghost suggestions and NL positions last only until the page closes.&#10;• The tag databases start loading with your first click, not when the page opens.&#10;Images and captions are saved as always. Switching reloads the page."><input type="checkbox" id="toggle-dataset-mode"> 🎯 Dataset mode (open a folder directly, no configs)</label>
             <label title="How many levels of subfolders can be opened with the folder dropdowns (1–10). Deeper levels appear as you open subfolders.">Folder depth:
                 <input type="number" id="folder-depth" min="1" max="10" step="1" style="width:56px;">
             </label>
             <label title="ON: for folders in the Saved directories list, the config files of every dataset (_tagger_config.json, _nl_manager.json, _pending_tags.json…) are kept in &lt;saved root&gt;/_store_configs/, so the dataset folder only has the images, the captions and _archive. OFF: each dataset keeps them inside its own folder. A folder opened with Load Folder that is not in the saved list always keeps them inside. Switching moves the files of the current saved root right away."><input type="checkbox" id="toggle-config-store-root"> 🗄️ Store configs on root (_store_configs)</label>`;
         dd.appendChild(grp);
+        const dm = document.getElementById('toggle-dataset-mode');
+        dm.onchange = async () => { if (!(await window.TMConfigStore.setDatasetMode(dm.checked))) dm.checked = !dm.checked; };
+        if (window.tmDatasetModeReady) window.tmDatasetModeReady.then(on => {
+            dm.checked = on;
+            const sr = document.getElementById('toggle-config-store-root');
+            if (on && sr) { sr.disabled = true; sr.parentElement.style.opacity = '.45'; }
+            paintGoto();
+        });
         const inp = document.getElementById('folder-depth');
         inp.value = window.tmFolderDepth || 3;
         inp.onchange = async () => {

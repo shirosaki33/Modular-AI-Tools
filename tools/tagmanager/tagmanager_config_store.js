@@ -22,6 +22,7 @@
     'use strict';
     const STORE_DIR = '_store_configs';
     const SETTING = 'config-store-root';
+    const DM_SETTING = 'dataset-mode';
     const NAMES = new Set(['_tagger_config.json', '_nl_manager.json', '_nl_known_texts.json',
         '_pending_tags.json', '_pending_remove.json', '_psd_processed.json']);
 
@@ -288,9 +289,67 @@
         return moved;
     }
 
+    /* ---------- 🎯 DATASET MODE (⚙️ 📂 Folders) ----------
+       No saved directories and no config files: 📁 Load Folder goes straight to a dataset.
+       The config files the modules ask for live in memory until the page closes. Configs that already
+       exist on disk are READ (so NL sentences, order, hidden images… look right) but never created,
+       changed, moved or deleted. Images and captions are saved as always. */
+    let direct = false, directResolve;
+    const directP = new Promise(r => { directResolve = r; });
+    window.tmDatasetModeReady = directP;
+    const mem = [];                      // [{ dir, files: Map(name -> text | null = removed) }]
+    const memOf = new WeakMap();
+    async function memFor(dir) {
+        if (memOf.has(dir)) return memOf.get(dir);
+        let m = null;
+        for (const x of mem.slice()) { try { if (await x.dir.isSameEntry(dir)) { m = x; break; } } catch (e) {} }
+        if (memOf.has(dir)) return memOf.get(dir);      // another call got here first
+        if (!m) { m = { dir, files: new Map() }; mem.push(m); }
+        memOf.set(dir, m);
+        return m;
+    }
+    const memHandle = (m, name) => ({
+        kind: 'file', name, _tmMemory: true,
+        getFile: async () => new File([m.files.get(name) || ''], name, { type: 'application/json' }),
+        createWritable: async () => {
+            const parts = [];
+            return { write: async d => { parts.push(d && d.type === 'write' ? d.data : d); }, close: async () => { m.files.set(name, await new Blob(parts).text()); }, abort: async () => {} };
+        },
+        queryPermission: async () => 'granted', requestPermission: async () => 'granted'
+    });
+    // the config on disk, read only: in the folder, or in _store_configs of a root this page may already read
+    async function diskConfig(dir, name) {
+        const here = await tryGet(dir, name);
+        if (here) return here;
+        for (const root of [window.rootHandle].concat(roots)) {
+            if (!root) continue;
+            try {
+                const path = await root.resolve(dir);
+                if (!path || path.some(seg => SYS.has(seg)) || (await root.queryPermission({ mode: 'read' })) !== 'granted') continue;
+                const h = await tryGet(await storeDir({ root, path }, false), name);
+                if (h) return h;
+            } catch (e) {}
+        }
+        return null;
+    }
+    async function directGet(dir, name, create) {
+        const m = await memFor(dir);
+        if (!m.files.has(name)) {
+            const h = await diskConfig(dir, name);
+            const text = h ? await (await h.getFile()).text() : null;
+            if (!m.files.has(name) && text !== null) m.files.set(name, text);
+        }
+        if (typeof m.files.get(name) !== 'string') {
+            if (!create) throw notFound(name);
+            m.files.set(name, '');
+        }
+        return memHandle(m, name);
+    }
+
     P.getFileHandle = async function (name, opts) {
         if (!NAMES.has(name)) return origGetFile.call(this, name, opts);
         await ready;
+        if (direct) return directGet(this, name, !!(opts && opts.create));
         const create = !!(opts && opts.create);
         const self = this;
         if (!onRoot) {
@@ -327,6 +386,7 @@
     P.removeEntry = async function (name, opts) {
         if (!NAMES.has(name)) return origRemove.call(this, name, opts);
         await ready;
+        if (direct) { await directGet(this, name, false); (await memFor(this)).files.set(name, null); return; }
         let removed = false;
         try { await origRemove.call(this, name, opts); removed = true; } catch (e) { if (!isMissing(e)) throw e; }
         const loc = await locate(this);
@@ -397,10 +457,16 @@
 
     (async () => {
         try {
-            if (typeof window.getSetting === 'function') onRoot = !!(await window.getSetting(SETTING, false));
+            if (typeof window.getSetting === 'function') {
+                onRoot = !!(await window.getSetting(SETTING, false));
+                direct = !!(await window.getSetting(DM_SETTING, false));
+            }
+            window.tmDatasetMode = direct;
+            document.body.classList.toggle('tm-dataset-mode', direct);
             await loadSavedRoots();
         } catch (e) {}
         readyResolve();
+        directResolve(direct);
         const cb = document.getElementById('toggle-config-store-root');
         if (cb) cb.checked = onRoot;
     })();
@@ -441,5 +507,31 @@
         if (!wrap()) window.addEventListener('DOMContentLoaded', wrap);
     });
 
-    window.TMConfigStore = { NAMES, STORE_DIR, isOnRoot: () => onRoot, setMode, migrateRoot, locate, repairRoot, orphansOf };
+    /* Tag databases (tools/shared/tagmanager_booru_core.js, tagmanager_wiki_full.js): in Dataset mode they start loading
+       with the first click or key (normally 📁 Load Folder, so they load while the folder is being chosen). */
+    window.MATBootGate = directP.then(on => on ? new Promise(r => {
+        const go = () => { ['pointerdown', 'keydown'].forEach(ev => window.removeEventListener(ev, go, true)); r(); };
+        ['pointerdown', 'keydown'].forEach(ev => window.addEventListener(ev, go, true));
+        window.tmStartTagDb = go;
+    }) : undefined);
+
+    // Switching reloads the page: a clean start in the new mode. Captions and pending configs are saved first.
+    async function setDatasetMode(v) {
+        v = !!v;
+        if (v === direct) return true;
+        if (!v && mem.some(m => m.files.size) && !confirm('Turn Dataset mode off?\n\nWhat was kept only in memory in this session (favorites, image order, color groups, hidden images, ghost suggestions, NL positions) is discarded. Images and captions are not affected.')) return false;
+        try {
+            if (typeof window.saveAllImages === 'function') await window.saveAllImages(true);
+            if (window.TM && typeof window.TM.flushDatasetConfig === 'function') await window.TM.flushDatasetConfig();
+        } catch (e) {
+            if (window.showAlert) window.showAlert('Could not save the open dataset, so the mode was not changed: ' + (e.message || e), 'error');
+            return false;
+        }
+        await window.saveSetting(DM_SETTING, v);
+        if (typeof window._persistSettingsCache === 'function') await window._persistSettingsCache();
+        location.reload();
+        return true;
+    }
+
+    window.TMConfigStore = { isDatasetMode: () => direct, setDatasetMode, NAMES, STORE_DIR, isOnRoot: () => onRoot, setMode, migrateRoot, locate, repairRoot, orphansOf };
 })();

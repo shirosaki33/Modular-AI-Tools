@@ -155,7 +155,7 @@
                 <tr><th>Section</th><th>What is there</th></tr>
                 <tr><td>⚙️ General</td><td>Last edited time, unsaved changes alert, help button</td></tr>
                 <tr><td>🖼️ Image list</td><td>Images per block (RAM × search speed)</td></tr>
-                <tr><td>📂 Folders</td><td>Folder depth (levels of subfolder dropdowns, 1–10)</td></tr>
+                <tr><td>📂 Folders</td><td>Folder depth (levels of subfolder dropdowns, 1–10) · <b>🎯 Dataset mode</b>: 📁 Load Folder goes straight to a dataset, without the Saved directories list and without creating config files. Existing configs are only read; favorites, order, color groups, hidden images, ghosts and NL positions last until the page closes. Images and captions are saved as always.</td></tr>
                 <tr><td>🧩 Features</td><td>📌 Pin image on / off, 🖤 B&amp;W on / off, 🎨 Unpack PSD (Default / Unpack only / Hide), Tag Interrogator and Local AI switches</td></tr>
                 <tr><td>📝 NL / Caption Rules</td><td>Auto-detect NL and its word threshold</td></tr>
                 <tr><td>🎨 Highlights</td><td>Favorites, conflicts, filter / pin highlight, presets, rules</td></tr>
