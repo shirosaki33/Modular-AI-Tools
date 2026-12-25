@@ -136,7 +136,7 @@
                 <li><b>💾 Wiki text</b> and <b>🤖 Auto-fill when idle</b> work on localhost and are shared with the Prompt Helper.</li>
             </ul>`],
         ['tasks', '⏳ Background tasks', '#ffd27a', `
-            <p>Long jobs run as <b>background tasks</b>: <b>PSD Import / Unpack</b>, <b>Auto-Caption</b>, <b>Auto bucket</b>, <b>B&amp;W</b>, <b>Archive</b>, <b>Rename</b>, <b>Clone</b> and the <b>🧐 Evaluator</b>. Each one keeps the dataset it started on and only writes there, so you can open another dataset — and even start another task in it — while it runs.</p>
+            <p>Long jobs run as <b>background tasks</b>: <b>PSD Import / Unpack</b>, <b>Auto-Caption</b>, <b>Auto bucket</b>, <b>B&amp;W</b>, <b>Archive</b>, <b>Rename</b>, <b>Clone</b> and the <b>🧐 Evaluator</b> (opened from the <b>💬 Assistant</b>). Each one keeps the dataset it started on and only writes there, so you can open another dataset — and even start another task in it — while it runs.</p>
             <ul>
                 <li>The <b>⏳</b> button next to the program title shows how many tasks are running. Click it for the list: dataset of each task, progress x / N, <b>⏹ Stop</b>. Finished tasks stay there for a while (✓ / ⚠️) and a notification is shown.</li>
                 <li><b>GPU queue</b>: tasks that use the GPU (Auto-Caption, Evaluator, PSD person detection, seg body of the Auto bucket) run one at a time — the next one waits (⏸) and starts by itself. The others run together.</li>

@@ -8,9 +8,9 @@
    It is ONLY a suggestion — nothing is changed, moved or deleted.
 
    UI
-   - 🧐 button next to the thumbnail slider (bottom of the Dataset list)
-     opens the Evaluate panel (all settings here are separate from the
-     Auto-Caption / batch settings).
+   - Part of the 💬 Assistant: its 🧐 Evaluate button opens the Evaluate panel and
+     shows the progress. The server and the vision model are the Assistant's (⚙️ there);
+     the other settings here are its own. Turning the Assistant off turns this off too.
    - Each evaluated image gets a small score badge on its thumbnail.
      Hovering the badge shows what the model said (lightweight tooltip).
 
@@ -82,7 +82,16 @@
     };
     const MAX_BASES = 6;
     const SIZE_PRESETS = { sd: 512, sdxl: 1024, hd: 1536 };
-    let cfg = { ...DEFAULT_CFG };
+    // Server and model: the ones of the 💬 Assistant (the old own values are only used while the Assistant has no model).
+    const conn = () => (typeof window.tmAssistantConn === 'function' && window.tmAssistantConn()) || null;
+    function link(c) {
+        ['backend', 'urlOllama', 'urlOpenAI', 'apiKey', 'model'].forEach(k => {
+            let own = c[k];
+            Object.defineProperty(c, k, { enumerable: true, configurable: true, get: () => { const a = conn(); return a && a.model ? a[k] : own; }, set: v => { own = v; } });
+        });
+        return c;
+    }
+    let cfg = link({ ...DEFAULT_CFG });
     let results = {};               // key -> { score, verdict, issues[], comment, suggestion, w, h, model, ts }
     let saveResTimer = null;
     let dsReviews = {};             // dsKey -> { score, summary, strengths[], improvements[], reviewAnswer, sig, n, model, ts }
@@ -108,9 +117,8 @@
     /* ---------- STYLES ---------- */
     const style = document.createElement('style');
     style.textContent = `
-        #btn-evaluator { flex-shrink:0; background:transparent; border:1px solid #444; color:#aaa; border-radius:6px; padding:2px 8px; font-size:14px; cursor:pointer; line-height:20px; }
-        #btn-evaluator:hover { color:#fff; border-color:#b890ff; }
-        #btn-evaluator.running { border-color:#b890ff; color:#d6c2ff; font-size:11px; }
+        #btn-evaluator { border-style:solid; border-color:#5a3a9c; color:#d6c2ff; }
+        #btn-evaluator:hover, #btn-evaluator.running { color:#fff; border-color:#b890ff; }
 
         .list-item-thumb-wrap { position: relative; }
         .eval-score-badge { position:absolute; left:3px; bottom:3px; z-index:3; min-width:22px; padding:1px 5px; border-radius:9px; font-size:10px; font-weight:bold;
@@ -237,7 +245,7 @@
         if (typeof window.getSetting !== 'function') return;
         try {
             const c = await window.getSetting(CFG_KEY, null);
-            if (c && typeof c === 'object') cfg = { ...DEFAULT_CFG, ...c, tipFields: { ...DEFAULT_CFG.tipFields, ...(c.tipFields || {}) } };
+            if (c && typeof c === 'object') cfg = link({ ...DEFAULT_CFG, ...c, tipFields: { ...DEFAULT_CFG.tipFields, ...(c.tipFields || {}) } });
             cfg.consistency = true;
             // (2026-11) background tasks: a run keeps evaluating its dataset when another one is opened (on once for everybody)
             if (!cfg.keepOnSwitchV2) { cfg.keepOnSwitch = true; cfg.keepOnSwitchV2 = 1; }
@@ -510,7 +518,7 @@
             t.classList.remove('ds');
             t.innerHTML = isQueued(img)
                 ? '<div>⏳ In the evaluation queue…</div>'
-                : `<div>🧐 <b>Click to evaluate this image</b></div><div class="et-meta">${cfg.model ? 'Uses the 🧐 settings (' + esc(cfg.model) + ')' : 'Pick a model in 🧐 first'} — it goes ahead of the dataset list.</div>`;
+                : `<div>🧐 <b>Click to evaluate this image</b></div><div class="et-meta">${cfg.model ? 'Uses the 🧐 settings (' + esc(cfg.model) + ')' : 'Pick a model in the 💬 Assistant first'} — it goes ahead of the dataset list.</div>`;
             t.style.display = 'block';
             moveTip(ev);
             return;
@@ -914,51 +922,6 @@ ${withBase ? `
        OpenAI-compatible: LM Studio expõe /api/v0/models com type "vlm"; nos outros
                servidores (sem essa informação) cai no nome do modelo.
        Devolve { models, total, method } — method diz como foi filtrado. */
-    const VISION_NAME_RE = /(vl\b|vl:|vl-|vision|llava|gemma3|gemma-3|minicpm|moondream|pixtral|internvl|joycaption|molmo|smolvlm|florence|qvq|mllama|cogvlm|idefics|paligemma)/i;
-
-    async function ollamaHasVision(base, name) {
-        try {
-            const res = await fetch(base + '/api/show', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model: name }) });
-            if (!res.ok) return null;
-            const d = await res.json();
-            if (Array.isArray(d.capabilities)) return d.capabilities.includes('vision');
-            const fams = (d.details && d.details.families) || [];
-            if (fams.some(f => /clip|mllama|vision/i.test(f))) return true;
-            if (d.projector_info) return true;
-            if (d.model_info && Object.keys(d.model_info).some(k => /vision/i.test(k))) return true;
-            return false;
-        } catch (e) { return null; }
-    }
-
-    async function listModels() {
-        const base = baseUrl();
-        if (cfg.backend === 'ollama') {
-            const res = await fetch(base + '/api/tags');
-            if (!res.ok) throw new Error('HTTP ' + res.status);
-            const data = await res.json();
-            const all = (data.models || []).map(m => m.name).sort();
-            const flags = await Promise.all(all.map(n => ollamaHasVision(base, n)));
-            if (flags.every(f => f === null)) return { models: all.filter(n => VISION_NAME_RE.test(n)), total: all.length, method: 'name' };
-            return { models: all.filter((n, i) => flags[i] === true || (flags[i] === null && VISION_NAME_RE.test(n))), total: all.length, method: 'server' };
-        }
-        const headers = cfg.apiKey ? { Authorization: 'Bearer ' + cfg.apiKey } : {};
-        // LM Studio: tipo do modelo (vlm / llm / embeddings).
-        try {
-            const r = await fetch(baseUrl() + '/api/v0/models', { headers });
-            if (r.ok) {
-                const d = await r.json();
-                const list = (d.data || []).filter(m => m && m.id);
-                if (list.length && list.some(m => m.type)) {
-                    return { models: list.filter(m => m.type === 'vlm').map(m => m.id).sort(), total: list.length, method: 'server' };
-                }
-            }
-        } catch (e) { /* not LM Studio */ }
-        const res = await fetch(base + '/v1/models', { headers });
-        if (!res.ok) throw new Error('HTTP ' + res.status);
-        const data = await res.json();
-        const all = (data.data || []).map(m => m.id).sort();
-        return { models: all.filter(n => VISION_NAME_RE.test(n)), total: all.length, method: 'name', all };
-    }
 
     async function askModel(prompt, image, signal, baseImages, maxTokens) {
         const imgs = [...(baseImages || []), ...(image ? [image] : [])];
@@ -1427,7 +1390,7 @@ ${withBase ? `
         return manualJob.units.some((u, i) => i >= manualJob.i && u.key === k) || (activeJob === manualJob && manualJob.units[manualJob.i] && manualJob.units[manualJob.i].key === k);
     }
     function evaluateOne(img) {
-        if (!cfg.model) { window.showAlert && window.showAlert('Pick a vision model in 🧐 first.', 'warn'); openPanel(); return; }
+        if (!cfg.model) { window.showAlert && window.showAlert('Pick a vision model in the 💬 Assistant ⚙️ first.', 'warn'); if (window.toggleAssistant) window.toggleAssistant(true, true); return; }
         if (isQueued(img)) return;
         const u = unitFromImg(img);
         hideTip();
@@ -1461,7 +1424,7 @@ ${withBase ? `
 
     function startManual() {
         readForm();
-        if (!cfg.model) { window.showAlert && window.showAlert('Pick a vision model first (🔄 loads the list).', 'warn'); return; }
+        if (!cfg.model) { window.showAlert && window.showAlert('Pick a vision model in the 💬 Assistant ⚙️ first.', 'warn'); return; }
         const imgs = targetImages();
         if (imgs.length === 0) {
             window.showAlert && window.showAlert(cfg.scope === 'selected' ? 'Select at least one image (or change the scope).' : 'No images to evaluate.', 'warn');
@@ -1485,7 +1448,7 @@ ${withBase ? `
 
     async function startList() {
         readForm();
-        if (!cfg.model) { window.showAlert && window.showAlert('Pick a vision model first (🔄 loads the list).', 'warn'); return; }
+        if (!cfg.model) { window.showAlert && window.showAlert('Pick a vision model in the 💬 Assistant ⚙️ first.', 'warn'); return; }
         if (!cfg.queue.length) return;
         if (cfg.queue.every(q => q.status === 'done' || q.status === 'failed')) cfg.queue.forEach(q => { q.status = 'pending'; q.done = 0; q.error = ''; });
         cfg.queue.forEach(q => { if (q.status === 'failed' || q.status === 'paused') { q.status = 'pending'; q.error = ''; } });
@@ -1527,7 +1490,7 @@ ${withBase ? `
         const btn = $('btn-evaluator');
         if (!btn || workerBusy) return;
         btn.classList.remove('running');
-        btn.textContent = '🧐';
+        btn.textContent = '🧐 Evaluate';
         btn.title = 'Evaluate dataset — a vision model scores each image (0–10) against your brief. Second opinion only.';
     }
 
@@ -1654,7 +1617,7 @@ ${withBase ? `
         const rb = $('ev-ds-review');
         if (rb) rb.onclick = () => {
             readForm();
-            if (!cfg.model) { window.showAlert && window.showAlert('Pick a vision model first (🔄 loads the list).', 'warn'); return; }
+            if (!cfg.model) { window.showAlert && window.showAlert('Pick a vision model in the 💬 Assistant ⚙️ first.', 'warn'); return; }
             generateDatasetReview(currentDsKey(), currentDatasetKeys(), false);
         };
     }
@@ -1674,19 +1637,9 @@ ${withBase ? `
                 </h3>
                 <div class="ev-small">A vision model gives each image a 0–10 score and a short opinion based on your brief. It is only a second opinion — nothing is changed or removed. Hover a score on the list to read it.</div>
 
-                <div class="ev-row"><span class="ev-lbl">Backend</span>
-                    <select id="ev-backend">
-                        <option value="ollama">Ollama</option>
-                        <option value="openai">OpenAI-compatible (LM Studio, koboldcpp, llama.cpp…)</option>
-                    </select>
+                <div class="ev-row"><span class="ev-lbl">Vision model</span><span class="ev-small" id="ev-conn" style="flex:1; min-width:0;"></span>
+                    <button class="ev-btn-mini" id="ev-conn-btn" title="The server and the model are the ones of the 💬 Assistant">⚙️ Change</button>
                 </div>
-                <div class="ev-row"><span class="ev-lbl">Server URL</span><input type="text" id="ev-url" spellcheck="false"></div>
-                <div class="ev-row" id="ev-key-row"><span class="ev-lbl">API key</span><input type="password" id="ev-key" placeholder="optional" autocomplete="off"></div>
-                <div class="ev-row"><span class="ev-lbl">Vision model</span>
-                    <select id="ev-model"><option value="">(click 🔄)</option></select>
-                    <button class="ev-btn-mini" id="ev-refresh" title="Load the model list from the server">🔄</button>
-                </div>
-                <div class="ev-small" id="ev-model-status"></div>
                 <div class="ev-row"><span class="ev-lbl">Caption style</span>
                     <select id="ev-capstyle" title="How this dataset is captioned — the suggestions follow it, and tags are checked on Danbooru / e621">
                         ${Object.entries(CAPTION_STYLES).map(([k, v]) => `<option value="${k}">${v.label}</option>`).join('')}
@@ -1786,8 +1739,7 @@ ${withBase ? `
             </div>`;
         document.body.appendChild(overlay);
 
-        $('ev-backend').onchange = () => { readForm(); fillForm(); refreshModels(true); };
-        $('ev-refresh').onclick = () => refreshModels(false);
+        $('ev-conn-btn').onclick = () => { readForm(); saveCfg(); window.closeModal('modal-evaluator'); if (window.toggleAssistant) window.toggleAssistant(true, true); };
         $('ev-maxside').oninput = () => { $('ev-maxside-val').textContent = $('ev-maxside').value + 'px'; };
         $('ev-size-preset').onchange = () => {
             const v = $('ev-size-preset').value;
@@ -1796,7 +1748,7 @@ ${withBase ? `
             readForm(); saveCfg();
         };
         $('ev-temp').oninput = () => { $('ev-temp-val').textContent = (parseInt($('ev-temp').value, 10) / 100).toFixed(2); };
-        ['ev-url', 'ev-key', 'ev-model', 'ev-scope', 'ev-maxside', 'ev-temp', 'ev-caption', 'ev-res', 'ev-bucket'].forEach(id => {
+        ['ev-scope', 'ev-maxside', 'ev-temp', 'ev-caption', 'ev-res', 'ev-bucket'].forEach(id => {
             $(id).addEventListener('change', () => { readForm(); saveCfg(); });
         });
         $('ev-badges').onchange = () => { readForm(); saveCfg(); paintBadges(); };
@@ -1987,7 +1939,7 @@ ${withBase ? `
     /* ✨ The model describes the base's style and suggests a trigger tag. */
     async function describeBase(b, replace, btn) {
         readForm();
-        if (!cfg.model) { window.showAlert && window.showAlert('Pick a vision model first (🔄 loads the list).', 'warn'); return; }
+        if (!cfg.model) { window.showAlert && window.showAlert('Pick a vision model in the 💬 Assistant ⚙️ first.', 'warn'); return; }
         const ds = currentDsKey();
         const others = basesOf(ds).filter(x => x !== b && String(x.trigger || '').trim()).map(x => x.trigger.trim());
         if (btn) { btn.disabled = true; btn.textContent = '⏳'; }
@@ -2080,10 +2032,7 @@ ${withBase ? `
     }
 
     function fillForm() {
-        $('ev-backend').value = cfg.backend;
-        $('ev-url').value = cfg.backend === 'ollama' ? cfg.urlOllama : cfg.urlOpenAI;
-        $('ev-key-row').style.display = cfg.backend === 'openai' ? '' : 'none';
-        $('ev-key').value = cfg.apiKey;
+        $('ev-conn').textContent = cfg.model ? `${cfg.model} · ${cfg.backend === 'ollama' ? 'Ollama' : 'OpenAI-compatible'}` : 'none — pick one in the Assistant';
         const dsNow = currentDsKey();
         $('ev-brief').value = briefOf(dsNow);
         $('ev-brief').dataset.ds = dsNow;
@@ -2108,23 +2057,10 @@ ${withBase ? `
         syncBaseRow();
         $('ev-bucket').disabled = !window.TMBuckets;
         $('ev-badges').checked = !!cfg.showBadges;
-        const sel = $('ev-model');
-        if (cfg.model && !Array.from(sel.options).some(o => o.value === cfg.model)) {
-            const o = document.createElement('option'); o.value = cfg.model; o.textContent = cfg.model; sel.appendChild(o);
-        }
-        sel.value = cfg.model || '';
     }
 
     function readForm() {
-        if (!$('ev-backend')) return;
-        cfg.backend = $('ev-backend').value;
-        const url = $('ev-url').value.trim();
-        // URL belongs to the backend that was shown when it was typed.
-        if ($('ev-url').dataset.backend === 'openai') cfg.urlOpenAI = url || DEFAULT_CFG.urlOpenAI;
-        else if ($('ev-url').dataset.backend === 'ollama') cfg.urlOllama = url || DEFAULT_CFG.urlOllama;
-        $('ev-url').dataset.backend = cfg.backend;
-        cfg.apiKey = $('ev-key').value.trim();
-        cfg.model = $('ev-model').value;
+        if (!$('ev-brief')) return;
         // The brief belongs to the dataset that was shown when it was typed.
         const bds = $('ev-brief').dataset.ds;
         const bv = $('ev-brief').value;
@@ -2144,42 +2080,10 @@ ${withBase ? `
         cfg.showBadges = $('ev-badges').checked;
     }
 
-    async function refreshModels(silent) {
-        const st = $('ev-model-status'), sel = $('ev-model');
-        st.textContent = 'Loading models...';
-        try {
-            const info = await listModels();
-            let models = info.models;
-            // Servidor sem informação de visão e nenhum nome reconhecido: mostra tudo com aviso.
-            const unfiltered = info.method === 'name' && !models.length && info.all && info.all.length;
-            if (unfiltered) models = info.all;
-            sel.innerHTML = '';
-            if (!models.length) {
-                sel.innerHTML = '<option value="">No vision models found</option>';
-                st.textContent = info.total ? `${info.total} model(s) on the server, but none supports images. Install a vision model (e.g. qwen2.5vl, gemma3, llava, minicpm-v).` : 'No models on this server.';
-                return;
-            }
-            models.forEach(m => { const o = document.createElement('option'); o.value = m; o.textContent = m; sel.appendChild(o); });
-            if (cfg.model && models.includes(cfg.model)) sel.value = cfg.model;
-            else {
-                // No saved model: prefer one whose name says it handles images.
-                const vision = models.find(m => /(vl\b|vl:|vl-|vision|llava|gemma3|gemma-3|minicpm|moondream|pixtral|internvl|joycaption|molmo|smolvlm|florence)/i.test(m));
-                if (vision) sel.value = vision;
-                cfg.model = sel.value; saveCfg();
-            }
-            const hidden = info.total - models.length;
-            st.textContent = unfiltered
-                ? `${models.length} model(s) — this server does not say which ones see images; pick a vision model.`
-                : `${models.length} vision model(s)${hidden > 0 ? ` · ${hidden} text-only model(s) hidden` : ''}${info.method === 'name' ? ' (detected by name)' : ''}.`;
-        } catch (e) {
-            st.textContent = silent ? '' : `Could not reach the server (${e.message || e}). Is it running? CORS allowed?`;
-        }
-    }
-
     async function openPanel() {
+        if (!enabled) setEnabled(true, true);
         buildModal();
         fillForm();
-        $('ev-url').dataset.backend = cfg.backend;
         renderSummary();
         syncRunButton();
         renderQueue();
@@ -2188,27 +2092,9 @@ ${withBase ? `
         setCollapsed('ev-req-box', true);
         setCollapsed('ev-queue-box', !queueBusy());
         window.openModal('modal-evaluator');
-        if ($('ev-model').options.length <= 1) refreshModels(true);
     }
     window.openEvaluatorPanel = openPanel;
-
-    /* ---------- BUTTON NEXT TO THE THUMB SLIDER ---------- */
-    function injectButton() {
-        if ($('btn-evaluator')) return;
-        const slider = $('thumb-slider');
-        if (!slider || !slider.parentElement) return;
-        const row = slider.parentElement;
-        // The 🖼️ icon on the right of the slider is removed to make room.
-        const last = row.lastElementChild;
-        if (last && last !== slider && last.tagName === 'SPAN' && last.textContent.trim() === '🖼️') last.remove();
-        const btn = document.createElement('button');
-        btn.id = 'btn-evaluator';
-        btn.textContent = '🧐';
-        btn.title = 'Evaluate dataset — a vision model scores each image (0–10) against your brief. Second opinion only.';
-        btn.onclick = () => openPanel();
-        btn.style.display = enabled ? '' : 'none';
-        row.appendChild(btn);
-    }
+    window.tmEvaluator = { setEnabled: (on, save) => setEnabled(on, save), isEnabled: () => enabled };
 
     function onDatasetLoaded() {
         if (pick && pick.ds !== currentDsKey()) endBasePick(false);
@@ -2221,29 +2107,8 @@ ${withBase ? `
         if ($('modal-evaluator') && $('modal-evaluator').classList.contains('active')) { fillForm(); renderSummary(); }
     }
 
-    /* ---------- ⚙️ SETTINGS: Local AI on / off ----------
-       Each AI tool adds its own checkbox to the "🤖 Local AI" group of the ⚙️ dropdown.
-       Off by default; the choice is saved and used on the next start. */
-    window.tmAiSettingsGroup = window.tmAiSettingsGroup || function () {
-        const dd = document.getElementById('settings-dropdown');
-        if (!dd) return null;
-        let grp = document.getElementById('settings-local-ai');
-        if (grp) return grp;
-        grp = document.createElement('div');
-        grp.id = 'settings-local-ai';
-        grp.style.cssText = 'display:flex; flex-direction:column; gap:inherit;';
-        grp.innerHTML = '<div class="settings-group-label">🤖 Local AI (vision model)</div>';
-        const hr = document.createElement('hr');
-        hr.style.cssText = 'border:0; border-top:1px solid #333; margin:5px 0;';
-        const backup = Array.from(dd.querySelectorAll('.settings-group-label')).find(e => /Backup/.test(e.textContent));
-        if (backup) { dd.insertBefore(grp, backup); dd.insertBefore(hr, backup); }
-        else { dd.appendChild(hr); dd.appendChild(grp); }
-        return grp;
-    };
     function setEnabled(on, save) {
         enabled = !!on;
-        const b = $('btn-evaluator');
-        if (b) b.style.display = enabled ? '' : 'none';
         const cb = $('toggle-ai-evaluator');
         if (cb) cb.checked = enabled;
         if (!enabled) {
@@ -2256,23 +2121,12 @@ ${withBase ? `
         paintBadges();
         if (save && typeof window.saveSetting === 'function') window.saveSetting('enable-evaluator', enabled);
     }
-    function injectSetting() {
-        const grp = window.tmAiSettingsGroup();
-        if (!grp || $('toggle-ai-evaluator')) return;
-        const lb = document.createElement('label');
-        lb.title = 'A vision model scores each image of the dataset (🧐 next to the thumbnail slider)';
-        lb.innerHTML = '<input type="checkbox" id="toggle-ai-evaluator"> 🧐 Dataset Evaluator';
-        grp.appendChild(lb);
-        $('toggle-ai-evaluator').checked = enabled;
-        $('toggle-ai-evaluator').onchange = e => setEnabled(e.target.checked, true);
-    }
-
     /* ---------- BOOT ---------- */
     window.addEventListener('DOMContentLoaded', async () => {
-        setTimeout(injectButton, 0);
         await loadAll();
         try { enabled = !!(typeof window.getSetting === 'function' && await window.getSetting('enable-evaluator', false)); } catch (e) { enabled = false; }
-        injectSetting();
+        // Only with the Assistant on (read from the saved setting: the Assistant may still be loading).
+        try { if (enabled && !(await window.getSetting('enable-assistant', false))) enabled = false; } catch (e) { /* stays */ }
         setTimeout(() => setEnabled(enabled, false), 0);
         if (window.TM && typeof window.TM.on === 'function') {
             window.TM.on('render:list', paintBadges);

@@ -1,7 +1,8 @@
 /* =========================================================================
    ASSISTANT (💬) — direct chat with a local vision model — standalone
    ---------------------------------------------------------------------
-   Independent from the 🧐 Evaluator: its own server / model / settings.
+   Also home of the 🧐 Dataset Evaluator (tagmanager_evaluator.js): the 🧐 Evaluate
+   button opens it and it uses the server / model chosen here.
    You attach one or more images, ask, and get direct tips (styles, tags,
    captions, cropping, training) — no need to run an evaluation.
 
@@ -462,6 +463,7 @@
         $('as-size').value = String(cfg.maxSide);
         $('as-lang').value = cfg.language;
         $('as-caps').checked = !!cfg.sendCaptions;
+        $('as-evaluator').checked = !!(window.tmEvaluator && window.tmEvaluator.isEnabled());
     }
     function readCfg() {
         const url = $('as-url').value.trim();
@@ -525,8 +527,9 @@
                 <div class="as-row"><span class="as-lbl">Image size</span><select id="as-size"><option value="512">512px (fast)</option><option value="768">768px</option><option value="1024">1024px</option><option value="1536">1536px (detail, slow)</option></select></div>
                 <div class="as-row"><span class="as-lbl">Answer in</span><select id="as-lang"><option value="auto">Same language as my question</option><option value="English">English</option><option value="Brazilian Portuguese">Português (BR)</option><option value="Spanish">Español</option></select></div>
                 <div class="as-row"><label><input type="checkbox" id="as-caps"> Send the caption of images added from the list</label></div>
+                <div class="as-row"><label title="Score badges on the thumbnails; also turned on by the 🧐 Evaluate button"><input type="checkbox" id="as-evaluator"> 🧐 Dataset Evaluator (scores on the thumbnails)</label></div>
             </div>
-            <div class="as-quick">${QUICK.map((q, i) => `<button class="as-q" data-q="${i}" title="${esc(q[1])}">${esc(q[0])}</button>`).join('')}</div>
+            <div class="as-quick"><button class="as-q" id="btn-evaluator" title="Evaluate dataset — a vision model scores each image (0–10) against your brief. Second opinion only.">🧐 Evaluate</button>${QUICK.map((q, i) => `<button class="as-q" data-q="${i}" title="${esc(q[1])}">${esc(q[0])}</button>`).join('')}</div>
             <div class="as-msgs" id="as-msgs"></div>
             <div class="as-attach" id="as-attach" style="display:none;"></div>
             <div class="as-attbar">
@@ -565,8 +568,10 @@
         p.addEventListener('dragover', e => { if (e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files')) { e.preventDefault(); p.classList.add('drop'); } });
         p.addEventListener('dragleave', e => { if (e.target === p) p.classList.remove('drop'); });
         p.addEventListener('drop', e => { p.classList.remove('drop'); if (e.dataTransfer && e.dataTransfer.files.length) { e.preventDefault(); addFiles(e.dataTransfer.files); } });
-        p.querySelectorAll('.as-q').forEach(b => b.onclick = () => send(QUICK[+b.dataset.q][1]));
+        p.querySelectorAll('.as-q[data-q]').forEach(b => b.onclick = () => send(QUICK[+b.dataset.q][1]));
         $('as-msgs').addEventListener('click', onMsgClick);
+        $('btn-evaluator').onclick = () => { if (!window.openEvaluatorPanel) return; toggle(false); window.openEvaluatorPanel(); };   // its window is below this panel
+        $('as-evaluator').onchange = e => { if (window.tmEvaluator) window.tmEvaluator.setEnabled(e.target.checked, true); };
         // Drag by the title bar.
         $('as-head').addEventListener('mousedown', e => {
             if (e.target.closest('button')) return;
@@ -591,7 +596,7 @@
         cfg.ui = { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) };
         saveCfg();
     }
-    function toggle(on) {
+    function toggle(on, settings) {                                      // settings: also open ⚙️
         buildPanel();
         const p = $('assistant-panel');
         const open = on == null ? !p.classList.contains('open') : on;
@@ -599,11 +604,12 @@
         const b = $('btn-assistant'); if (b) b.classList.toggle('open', open);
         if (open) {
             place(p); render(); renderAttach(); syncBusy();
-            if (!cfg.model) toggleCfg(true);
+            if (settings === true || !cfg.model) toggleCfg(true);
             setTimeout(() => $('as-text').focus(), 0);
         }
     }
     window.toggleAssistant = toggle;
+    window.tmAssistantConn = () => cfg;                                 // server / model, used by the 🧐 Evaluator
 
     /* ---------- BUTTON + ⚙️ SETTINGS ---------- */
     function injectButton() {
@@ -638,7 +644,7 @@
         enabled = !!on;
         const b = $('btn-assistant'); if (b) b.style.display = enabled ? '' : 'none';
         const cb = $('toggle-ai-assistant'); if (cb) cb.checked = enabled;
-        if (!enabled) { if (busy) busy.abort(); const p = $('assistant-panel'); if (p) p.classList.remove('open'); }
+        if (!enabled) { if (busy) busy.abort(); const p = $('assistant-panel'); if (p) p.classList.remove('open'); if (window.tmEvaluator && save) window.tmEvaluator.setEnabled(false, true); }
         if (save && typeof window.saveSetting === 'function') window.saveSetting('enable-assistant', enabled);
     }
     function injectSetting() {
